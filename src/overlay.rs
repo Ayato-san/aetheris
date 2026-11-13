@@ -1,5 +1,5 @@
-//! Overlay lifecycle. There is deliberately no orientation decoder until a
-//! passive source and cardinal calibration have been validated in game.
+//! Overlay settings and lifecycles. Hidden cubes consume shared server messages;
+//! the compass remains withdrawn until a passive heading source is validated.
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -13,21 +13,26 @@ mod windows;
 #[cfg(windows)]
 pub use windows::OverlayWindow as WidgetWindow;
 
-#[cfg(any(windows, test))]
-mod guidance_visibility;
-pub mod notifications;
-pub mod widget;
-
 mod compass;
+pub mod widget;
+mod cube_decoder;
+mod guidance_visibility;
+pub mod hidden_cubes;
+pub mod notifications;
 pub use compass::{CompassTick, ORIENTATION_UNAVAILABLE, Orientation, STALE_AFTER};
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(default)]
     pub compass: bool,
     /// Keep preferences owned by widgets developed on other branches.
     #[serde(flatten)]
     pub extensions: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub hidden_cubes: bool,
+    #[serde(default)]
+    pub cube_sound: bool,
 }
 impl Settings {
     pub fn load(path: &Path) -> crate::capture::Result<Self> {
@@ -123,6 +128,40 @@ impl Drop for Runtime {
     }
 }
 
+/// Lifecycle for the hidden-cube widget, separate from the withdrawn compass.
+pub struct CubeRuntime {
+    consumer: Arc<Mutex<cube_decoder::CubeConsumer>>,
+    _subscription: crate::capture::widgets::Subscription,
+    #[cfg(windows)]
+    _window: windows::CubeWindow,
+}
+impl CubeRuntime {
+    pub fn start(sound: bool) -> Self {
+        let mut state = cube_decoder::CubeConsumer::default();
+        state.sound = sound;
+        let consumer = Arc::new(Mutex::new(state));
+        let subscription = crate::capture::widgets::subscribe(consumer.clone());
+        #[cfg(windows)]
+        let window = windows::CubeWindow::start(consumer.clone());
+        Self {
+            consumer,
+            _subscription: subscription,
+            #[cfg(windows)]
+            _window: window,
+        }
+    }
+    pub fn set_sound(&self, enabled: bool) {
+        self.consumer.lock().unwrap().sound = enabled;
+    }
+    pub fn presence(&self) -> Option<String> {
+        self.consumer
+            .lock()
+            .unwrap()
+            .tracking
+            .presence(Instant::now())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +203,22 @@ mod tests {
             serde_json::to_value(settings).unwrap()["example_widget"],
             saved["example_widget"]
         );
+    }
+    #[test]
+    fn old_settings_do_not_enable_widgets_and_new_preferences_roundtrip() {
+        let old: Settings = serde_json::from_str(r#"{"compass":true}"#).unwrap();
+        assert!(old.compass);
+        assert!(!old.hidden_cubes && !old.cube_sound);
+        let defaults = Settings::default();
+        assert!(!defaults.hidden_cubes && !defaults.cube_sound);
+        let settings = Settings {
+            hidden_cubes: true,
+            cube_sound: true,
+            ..defaults
+        };
+        let loaded: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert!(loaded.hidden_cubes && loaded.cube_sound);
     }
     #[test]
     fn activation_survives_restart() {
