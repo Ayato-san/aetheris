@@ -81,6 +81,9 @@
 
 ### Fixes
 
+- Capture Windows : demande d’un tampon de réception de 8 Mio par interface
+  pour mieux absorber les rafales ; affichage de la taille réellement accordée.
+
 - Capture réseau : maintien de la réception pendant une analyse longue pour
   éviter une coupure de la connexion au service. Les erreurs de cette liaison
   locale sont désormais identifiées dans le diagnostic.
