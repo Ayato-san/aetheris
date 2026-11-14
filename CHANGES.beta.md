@@ -8,6 +8,26 @@
 
 ### Fixes
 
+## 0.1.0-beta.21 — 2026-11-14T16:06:53Z
+
+### Add
+
+### Modify
+
+### Fixes
+
+- Cubes cachés : conservation des dernières détections pendant dix secondes
+  maximum après un trou TCP pour éviter les disparitions et réapparitions du
+  widget. Elles sont marquées « mémorisé » et retirées immédiatement sur message
+  de suppression ou changement de monde. Le guidage attend leur confirmation.
+
+- Capture Windows : demande d’un tampon de réception de 8 Mio par interface
+  pour mieux absorber les rafales ; affichage de la taille réellement accordée.
+
+- Cubes cachés : récupération des annonces déjà capturées après un trou TCP,
+  une fois le flux à nouveau validé. Les anciennes positions ne sont pas
+  rajeunies. Retrait de la demande répétée de reconnexion du personnage.
+
 ## 0.1.0-beta.20 — 2026-11-14T13:55:44Z
 
 ### Add
