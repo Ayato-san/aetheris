@@ -60,14 +60,18 @@ fn foreground_style() -> (u32, bool) {
 // This does not read a cube, a player position or the real guidance state.
 #[cfg(windows)]
 pub(super) fn probe_report() -> String {
-    let (style, borderless) = foreground_style();
-    let mode = if borderless {
-        "sans bordure reconnu"
+    let (style, captionless) = foreground_style();
+    let Some(environment) = observed_environment() else {
+        return format!("TEST · environnement Windows/OBS illisible\nStyle {style:08x}");
+    };
+    let known_style = captionless
+        || VALIDATED.iter().any(|profile| {
+            profile.windows == environment.windows && profile.captioned_styles.contains(&style)
+        });
+    let mode = if known_style {
+        "style de jeu reconnu"
     } else {
         "style de fenêtre non qualifié"
-    };
-    let Some(environment) = observed_environment() else {
-        return format!("TEST · environnement Windows/OBS illisible\n{mode} · style {style:08x}");
     };
     let obs = if environment.obs.is_empty() {
         "arrêté".into()
@@ -84,7 +88,7 @@ pub(super) fn probe_report() -> String {
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let qualified = matches(&environment, borderless, VALIDATED);
+    let qualified = matches(&environment, captionless, style, VALIDATED);
     format!(
         "TEST · Windows {}.{} · OBS {obs}\n{mode} · style {style:08x}\nQualification : {}",
         environment.windows[0],
