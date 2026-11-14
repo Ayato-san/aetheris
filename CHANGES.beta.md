@@ -8,6 +8,23 @@
 
 ### Fixes
 
+## 0.1.0-beta.20 — 2026-11-14T13:55:44Z
+
+### Add
+
+### Modify
+
+### Fixes
+
+- Cubes cachés : les messages de zone incomplets ou concernant une autre
+  entité n’effacent plus le suivi du personnage.
+
+- Guidage des cubes : prise en compte des positions des effets appliqués par
+  le personnage sur lui-même, pour le format réseau vérifié.
+
+- Cubes cachés : les rapports répétés de la même zone ne suppriment plus les
+  cubes détectés, leur durée ni l’identité du personnage.
+
 ## 0.1.0-beta.19 — 2026-11-14T13:25:15Z
 
 ### Add
