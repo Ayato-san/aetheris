@@ -8,6 +8,22 @@
 
 ### Fixes
 
+## 0.1.0-beta.16 — 2026-11-14T11:33:27Z
+
+### Add
+
+### Modify
+
+### Fixes
+
+- Guidage des cubes : ajout des versions Windows/OBS et du résultat de
+  qualification au panneau privé du test fictif, pour diagnostiquer un guidage
+  réel absent malgré un test visible.
+
+- Cubes cachés : les connexions TCP non reconnues comme flux du jeu ne
+  réinitialisent plus le suivi lors d’un démarrage, d’un paquet incomplet ou
+  d’une erreur de réassemblage.
+
 ## 0.1.0-beta.15 — 2026-11-14T11:01:36Z
 
 ### Add
