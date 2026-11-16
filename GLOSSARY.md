@@ -92,6 +92,16 @@ _Avoid_: Overlay en jeu
 Élément d’information que le joueur peut choisir d’afficher dans l’overlay en jeu, comme la boussole d’orientation.
 _Avoid_: Overlay complet
 
+## Données du jeu
+
+**Catalogue fourni**:
+Catalogue des données du jeu préparé par les mainteneurs et fourni avec Aetheris, utilisable avant la construction d’un catalogue local.
+_Avoid_: Catalogue local
+
+**Catalogue local**:
+Catalogue des données du jeu construit à partir des fichiers du client Aion 2 installé par le joueur.
+_Avoid_: Catalogue fourni
+
 ## Analyse du combat
 
 **Trame réseau capturée**:
@@ -161,3 +171,7 @@ _Avoid_: Montant affiché, variation de HP
 **Variation de HP**:
 Différence observée entre deux valeurs successives de HP d’une entité; elle peut être liée à plusieurs causes et ne représente pas automatiquement les dégâts d’un seul coup.
 _Avoid_: Montant affiché, montant candidat décodé
+
+**Dernière détection mémorisée**:
+Observation antérieure d’un cube caché conservée provisoirement après une interruption du suivi. Elle indique ce qui avait été détecté, sans confirmer que le cube est encore présent.
+_Avoid_: Détection continue, présence confirmée
