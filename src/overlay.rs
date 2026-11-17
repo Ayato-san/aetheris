@@ -1,5 +1,5 @@
-//! Overlay lifecycle. There is deliberately no orientation decoder until a
-//! passive source and cardinal calibration have been validated in game.
+//! Overlay settings and lifecycles over the shared widget foundation.
+//! The compass remains withdrawn until a passive heading source is validated.
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -13,17 +13,20 @@ mod windows;
 #[cfg(windows)]
 pub use windows::OverlayWindow as WidgetWindow;
 
+mod compass;
 #[cfg(any(windows, test))]
 mod guidance_visibility;
 pub mod notifications;
+pub mod network;
 pub mod widget;
-
-mod compass;
 pub use compass::{CompassTick, ORIENTATION_UNAVAILABLE, Orientation, STALE_AFTER};
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(default)]
+    pub network: network::Settings,
+    #[serde(default)]
     pub compass: bool,
     /// Keep preferences owned by widgets developed on other branches.
     #[serde(flatten)]
@@ -32,12 +35,17 @@ pub struct Settings {
 impl Settings {
     pub fn load(path: &Path) -> crate::capture::Result<Self> {
         match std::fs::read(path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Ok(bytes) => {
+                let settings: Self = serde_json::from_slice(&bytes)?;
+                settings.network.validate()?;
+                Ok(settings)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.into()),
         }
     }
     pub fn save(&self, path: &Path) -> crate::capture::Result<()> {
+        self.network.validate()?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -155,6 +163,7 @@ mod tests {
         assert_eq!(ticks.iter().find(|t| t.label == "N").unwrap().offset, -1.);
         assert!(orientation.ticks(now + STALE_AFTER).is_none());
     }
+
     #[test]
     fn settings_preserve_preferences_owned_by_other_widgets() {
         let saved = serde_json::json!({"example_widget": {"enabled": true}});

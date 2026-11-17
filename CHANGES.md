@@ -4,6 +4,12 @@
 
 ### Add
 
+- Widgets réseau dans l’Overlay Editor : ping, jitter, débits entrant et sortant,
+  retransmissions TCP observées, séparément ou dans un regroupement configurable.
+  Choix et ordre sauvegardés, explications des valeurs et de leurs limites,
+  affichage « — » lorsque les mesures sont indisponibles.
+
+
 - Historique expérimental des combats dans **Enregistrement → Historique** :
   analyse d’une capture importée, choix de la cible et du joueur local, puis
   enregistrement d’un bilan consultable même après suppression de la capture.
