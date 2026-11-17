@@ -69,7 +69,7 @@ d’Aetheris. La résolution conseillée suit l’écran du jeu sous Windows, av
 repli sur l’écran principal ; elle n’est écrite que sur action explicite.
 
 
-## Overlay de la boussole
+## Widgets d’overlay
 
 L’overlay d’orientation est temporairement retiré de l’interface : le suivi
 réseau ne fournit pas encore de cap fiable pour le personnage. Son ancienne
@@ -334,6 +334,7 @@ builds de production exigent un ZIP signé complet.
 ## Architecture
 
 - [src/capture/](src/capture/) : acquisition native, service Windows et IPC local ;
+  le [socle d’observations réseau](docs/network-observations.md) prépare les mesures des widgets ;
 - [src/combat_debug/](src/combat_debug/) : import PCAPNG, analyse conservatrice et SQLite en debug ;
 
 - `src/main.rs` : démarrage de l'application ;
