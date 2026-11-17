@@ -11,3 +11,8 @@ Expected totals come independently from the user's Questlog reconciliation:
 4,807,725 damage, 482 direct hits, 347 periodic ticks, 13 skill groups.
 The full private PCAPNG remains outside Git; `combat_history_reference` provides
 an explicitly ignored end-to-end test that can be run when it is available.
+
+# Twitch Drops reference
+
+Les fixtures Sunkwi Twitch Drops et leur validation réelle sont documentées
+dans [la documentation de la source](../../docs/twitch-drops.md).
