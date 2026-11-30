@@ -1,5 +1,5 @@
 //! Signed, independently versioned data resources. Installation is entirely
-//! local; callers can download a bundle separately without uploading game data.
+//! local; the updater downloads only authenticated resources, never game files.
 use super::{
     ClientIdentity,
     catalog::{Catalog, Result},
@@ -18,8 +18,15 @@ use std::{
 const MANIFEST: &str = "resources.json";
 const SIGNATURE: &str = "resources.sig";
 const MAX_MANIFEST: usize = 64 * 1024;
-const MAX_FILE: u64 = 512 * 1024 * 1024;
-const MAX_BUNDLE: u64 = 1024 * 1024 * 1024;
+const MAX_FILE: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_BUNDLE: u64 = 4 * 1024 * 1024 * 1024;
+
+#[path = "resource_catalogue.rs"]
+mod catalogue;
+#[path = "resource_package.rs"]
+pub mod package;
+#[path = "resource_updates.rs"]
+pub mod updates;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,6 +51,8 @@ pub enum Kind {
     SchemaSet,
     Mapping,
     Catalogue,
+    ReaderProfile,
+    Notice,
 }
 
 pub struct Bundle {
@@ -68,12 +77,32 @@ fn hash_key(key: &str) -> bool {
 }
 fn valid_path(path: &str) -> bool {
     !path.is_empty()
-        && !path.contains(['\\', ':', '\0'])
-        && path
+        && !path.contains(['\\', ':', '\0', '?', '#', '%', '*', '<', '>', '|', '"'])
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|p| {
+            let base = p.split('.').next().unwrap_or("").to_ascii_uppercase();
+            !p.is_empty()
+                && p != "."
+                && p != ".."
+                && !p.ends_with(['.', ' '])
+                && !matches!(
+                    base.as_str(),
+                    "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+                )
+                && !(base.len() == 4
+                    && (base.starts_with("COM") || base.starts_with("LPT"))
+                    && matches!(base.as_bytes()[3], b'1'..=b'9'))
+        })
+        && !path
             .split('/')
-            .all(|p| !p.is_empty() && p != "." && p != ".." && !p.ends_with(['.', ' ']))
-        && path != MANIFEST
-        && path != SIGNATURE
+            .next()
+            .unwrap_or("")
+            .eq_ignore_ascii_case(MANIFEST)
+        && !path
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .eq_ignore_ascii_case(SIGNATURE)
 }
 
 fn authenticate(bytes: &[u8], signature: &[u8], key: &VerifyingKey) -> Result<Manifest> {
@@ -83,6 +112,11 @@ fn authenticate(bytes: &[u8], signature: &[u8], key: &VerifyingKey) -> Result<Ma
     key.verify_strict(bytes, &Signature::from_slice(signature)?)
         .map_err(|_| invalid("invalid resource signature"))?;
     let manifest: Manifest = serde_json::from_slice(bytes)?;
+    validate(&manifest)?;
+    Ok(manifest)
+}
+
+fn validate(manifest: &Manifest) -> Result<()> {
     if manifest.format != 1
         || manifest.revision == 0
         || manifest.compatible_clients.is_empty()
@@ -93,7 +127,7 @@ fn authenticate(bytes: &[u8], signature: &[u8], key: &VerifyingKey) -> Result<Ma
     if manifest
         .compatible_clients
         .iter()
-        .any(|c| c.version.is_empty() || c.region.is_empty())
+        .any(|c| c.version.trim().is_empty() || c.region.trim().is_empty())
     {
         return Err(invalid("empty resource client identity").into());
     }
@@ -111,8 +145,17 @@ fn authenticate(bytes: &[u8], signature: &[u8], key: &VerifyingKey) -> Result<Ma
         {
             return Err(invalid("invalid resource path, size or duplicate file").into());
         }
+        for other in &manifest.files {
+            if file
+                .path
+                .to_lowercase()
+                .starts_with(&format!("{}/", other.path.to_lowercase()))
+            {
+                return Err(invalid("conflicting resource file and directory paths").into());
+            }
+        }
     }
-    Ok(manifest)
+    Ok(())
 }
 
 fn check_path(root: &Path, path: &str) -> Result<PathBuf> {
@@ -182,20 +225,10 @@ fn verify_files(directory: &Path, manifest: &Manifest) -> Result<()> {
                 }
             }
             Kind::Catalogue => {
-                let catalog = Catalog::open(&path)?;
-                if !catalog
-                    .build
-                    .inventory
-                    .client
-                    .as_ref()
-                    .is_some_and(|c| manifest.compatible_clients.contains(c))
-                {
-                    return Err(invalid(
-                        "catalogue compatibility is not covered by signed manifest",
-                    )
-                    .into());
-                }
+                catalogue::verify(&path, manifest)?;
             }
+            Kind::ReaderProfile => package::verify_reader(&path)?,
+            Kind::Notice => (),
             Kind::Mapping => (), // Integrity checked; parsing/compatibility still belongs to its reader.
         }
     }
@@ -225,20 +258,7 @@ pub fn install(
     }
     fs::create_dir_all(store)?;
     let _lease = crate::companion::Lease::acquire(&store.join(".resources.lock"))?;
-    if let Some(id) = active_id(store)? {
-        // Authenticate the previous revision without requiring its payloads to
-        // be intact: a new signed bundle must be able to repair damaged data.
-        let directory = store.join("versions").join(id);
-        let previous_bytes = read_bounded(&directory.join(MANIFEST), MAX_MANIFEST)?;
-        let previous_signature = read_bounded(&directory.join(SIGNATURE), 64)?;
-        let previous = authenticate(&previous_bytes, &previous_signature, key)?;
-        if previous.revision > manifest.revision {
-            return Err(invalid("resource rollback rejected").into());
-        }
-        if previous.revision == manifest.revision && previous_bytes != bytes {
-            return Err(invalid("resource revision reused with different content").into());
-        }
-    }
+    check_revision(store, &manifest, &bytes, key)?;
     let versions = store.join("versions");
     fs::create_dir_all(&versions)?;
     let mut random = [0; 16];
@@ -289,6 +309,34 @@ pub fn install(
     })
 }
 
+fn check_revision(
+    store: &Path,
+    manifest: &Manifest,
+    bytes: &[u8],
+    key: &VerifyingKey,
+) -> Result<()> {
+    if let Some(id) = active_id(store)? {
+        // Authenticate the previous revision without requiring its payloads to
+        // be intact: a new signed bundle must be able to repair damaged data.
+        let directory = store.join("versions").join(&id);
+        let previous_bytes = read_bounded(&directory.join(MANIFEST), MAX_MANIFEST)?;
+        let previous_signature = read_bounded(&directory.join(SIGNATURE), 64)?;
+        let previous = authenticate(&previous_bytes, &previous_signature, key)?;
+        if hex::encode(Sha256::digest(&previous_bytes)) != id {
+            return Err(
+                invalid("previous resource metadata differs from its active identity").into(),
+            );
+        }
+        if previous.revision > manifest.revision {
+            return Err(invalid("resource rollback rejected").into());
+        }
+        if previous.revision == manifest.revision && previous_bytes.as_slice() != bytes {
+            return Err(invalid("resource revision reused with different content").into());
+        }
+    }
+    Ok(())
+}
+
 fn sync(file: &fs::File) -> io::Result<()> {
     match file.sync_all() {
         Err(error)
@@ -327,6 +375,28 @@ pub fn active(store: &Path, key: &VerifyingKey) -> Result<Option<Bundle>> {
         return Err(invalid("resource pointer hash mismatch").into());
     }
     Ok(Some(bundle))
+}
+
+impl Bundle {
+    /// The supplied catalogue remains immutable. Local publication/selection is
+    /// separate and must give a compatible locally extracted catalogue priority.
+    pub fn catalogue(&self, client: &ClientIdentity) -> Option<PathBuf> {
+        self.manifest
+            .compatible_clients
+            .contains(client)
+            .then(|| {
+                self.manifest
+                    .files
+                    .iter()
+                    .find(|f| {
+                        f.kind == Kind::Catalogue
+                            && catalogue::client(&self.directory.join(&f.path))
+                                .is_ok_and(|id| id == *client)
+                    })
+                    .map(|f| self.directory.join(&f.path))
+            })
+            .flatten()
+    }
 }
 
 fn active_id(store: &Path) -> Result<Option<String>> {
