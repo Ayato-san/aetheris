@@ -40,10 +40,14 @@ mod daevanion;
 mod daevanion_tests;
 #[path = "dungeon_rewards.rs"]
 mod dungeon_rewards;
+#[path = "catalogue_evidence.rs"]
+pub mod evidence;
 #[path = "target_loot_changes.rs"]
 mod loot_changes;
 #[path = "item_obtaining.rs"]
 mod obtaining;
+#[path = "catalogue_pipeline.rs"]
+pub mod pipeline;
 #[path = "target_projection.rs"]
 mod projection;
 #[path = "item_relations.rs"]
@@ -86,6 +90,8 @@ fn reader_revision() -> String {
     let mut sha = Sha256::new();
     for source in [
         include_str!("target_export.rs"),
+        include_str!("catalogue_pipeline.rs"),
+        include_str!("catalogue_evidence.rs"),
         include_str!("target_projection.rs"),
         include_str!("item_obtaining.rs"),
         include_str!("item_relations.rs"),
@@ -254,6 +260,36 @@ pub fn export(
     locale: &str,
     image_directory: Option<&Path>,
 ) -> Result<Summary> {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut progress = |_| {};
+    export_inner(
+        mapping_path,
+        directory,
+        english_path,
+        localized_path,
+        manifest,
+        output,
+        locale,
+        image_directory,
+        None,
+        &mut super::reader::Control::new(&cancel, &mut progress),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn export_inner(
+    mapping_path: &Path,
+    directory: &Path,
+    english_path: &Path,
+    localized_path: &Path,
+    manifest: &Path,
+    output: &Path,
+    locale: &str,
+    image_directory: Option<&Path>,
+    validated: Option<&pipeline::Context>,
+    control: &mut super::reader::Control<'_>,
+) -> Result<Summary> {
+    control.check()?;
     let original = output.exists().then(|| read_database(output)).transpose()?;
     let previous = if output.exists() {
         Some(Connection::open_with_flags(
@@ -276,6 +312,9 @@ pub fn export(
     }
     let steam = discovery::steam_manifest(manifest)?;
     let build = steam.build_id.parse::<u64>()?;
+    if validated.is_some_and(|c| c.client.version != steam.build_id) {
+        return Err(invalid("client manifest changed after contract selection").into());
+    }
     if steam.app_id != "3393110" || build == 0 {
         return Err(invalid("expected identified AION 2 client").into());
     }
@@ -301,10 +340,36 @@ pub fn export(
         return Err(invalid("catalogue cannot replace an input").into());
     }
     let mapping = Mapping::parse(&read(mapping_path)?)?;
-    let mut batch = skills::probe(&mapping, directory)?.tables;
+    let mut batch = if let Some(context) = validated {
+        let mut batch = BTreeMap::new();
+        for (index, (name, structure)) in skills::TABLES.iter().enumerate() {
+            control.emit(
+                super::reader::Phase::Decode,
+                index,
+                skills::TABLES.len(),
+                Some(name),
+            )?;
+            let bytes = read(&directory.join(format!("{name}.bin")))?;
+            batch.insert(
+                (*name).into(),
+                context.table(&mapping, name, structure, &bytes)?,
+            );
+        }
+        skills::check_relations(&batch)?;
+        batch
+    } else {
+        skills::probe(&mapping, directory)?.tables
+    };
     let item_path = directory.join("Item.bin");
     let bytes = read(&item_path)?;
-    batch.insert("Item".into(), mapping.probe_table("ItemTableItem", &bytes)?);
+    batch.insert(
+        "Item".into(),
+        if let Some(context) = validated {
+            context.table(&mapping, "Item", "ItemTableItem", &bytes)?
+        } else {
+            mapping.probe_table("ItemTableItem", &bytes)?
+        },
+    );
     let mut errors: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut candidates: BTreeSet<String> = [
         "BoxReward",
@@ -340,6 +405,7 @@ pub fn export(
         }
     }
     for name in candidates {
+        control.check()?;
         if batch.contains_key(&name) {
             continue;
         }
@@ -347,7 +413,14 @@ pub fn export(
         match read(&path) {
             Ok(bytes) => {
                 inputs.insert(path, hash(&bytes));
-                match mapping.probe_table(&obtaining::structure(&name), &bytes) {
+                let decoded = if let Some(context) = validated {
+                    context.table(&mapping, &name, &obtaining::structure(&name), &bytes)
+                } else {
+                    mapping
+                        .probe_table(&obtaining::structure(&name), &bytes)
+                        .map_err(Into::into)
+                };
+                match decoded {
                     Ok(table) => {
                         batch.insert(name, table);
                     }
@@ -357,10 +430,16 @@ pub fn export(
                 }
             }
             Err(e) => {
+                let expected = validated.is_some_and(|c| c.expected_or_failed(&name));
                 errors.insert(
                     name,
                     (
-                        if path.exists() { "failed" } else { "not_found" }.into(),
+                        if path.exists() || expected {
+                            "failed"
+                        } else {
+                            "not_found"
+                        }
+                        .into(),
                         e.to_string(),
                     ),
                 );
@@ -380,6 +459,9 @@ pub fn export(
         world_images::read_manifest(image_directory, &hash(&read(mapping_path)?), &mut inputs)?
     {
         batch.insert(world_images::SOURCE.into(), table);
+    }
+    if let Some(context) = validated {
+        context.verify_resources(&batch)?;
     }
     if batch.values().map(|t| t.payload_bytes).sum::<usize>() > 512 * 1024 * 1024
         || batch.values().map(|t| t.layout.rows.len()).sum::<usize>() > 1_000_000
@@ -406,6 +488,10 @@ pub fn export(
     {
         return Err(invalid("catalogue cannot replace a source table").into());
     }
+    if let Some(context) = validated {
+        inputs.extend(context.inputs.clone());
+    }
+    control.check()?;
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -418,6 +504,7 @@ pub fn export(
     let item_probe = temporary.0.join("Item.json");
     fs::write(&item_probe, serde_json::to_vec(&batch["Item"])?)?;
     let staged = temporary.0.join("data.sqlite");
+    control.emit(super::reader::Phase::Normalize, 0, 9, Some("items"))?;
     items::export_localized(
         &item_probe,
         english_path,
@@ -450,6 +537,14 @@ pub fn export(
             reader_revision()
         ],
     )?;
+    if let Some(context) = validated {
+        tx.execute(
+            "UPDATE catalogue_manifest SET region=?1,region_state='verified' WHERE id=1",
+            [&context.client.region],
+        )?;
+    }
+    control.check()?;
+    control.emit(super::reader::Phase::Normalize, 1, 9, Some("skills"))?;
     super::skill_database::write(&tx, &batch, &en, &localized, current)?;
     let mut summary = Summary {
         output: output.to_owned(),
@@ -469,6 +564,9 @@ pub fn export(
         {
             let record=old.query_row("SELECT v.steam_build,s.mapping_sha256,s.payload_sha256,s.row_struct,s.compatibility_verified,s.row_count,s.decoded_lz4 FROM catalogue_sources s JOIN client_version v ON v.id=s.build_id WHERE s.name=?1",[&name],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,bool>(4)?,r.get::<_,i64>(5)?,r.get::<_,Vec<u8>>(6)?))).optional()?;
             if let Some((build, mapping, payload, structure, compatible, count, data)) = record {
+                if let Some(context) = validated {
+                    context.check_retained(old, &build, &mapping, compatible)?;
+                }
                 let old_version = version(&tx, &build)?;
                 let rows = decode_rows(&data)?;
                 batch.insert(
@@ -561,36 +659,43 @@ pub fn export(
         }
     }
     loot_changes::prepare(&tx, previous.as_ref(), &batch, current)?;
+    control.check()?;
+    control.emit(
+        super::reader::Phase::Normalize,
+        2,
+        9,
+        Some("item and effect relations"),
+    )?;
     projection::write(&tx, &batch, &en, &localized, image_directory)?;
+    evidence::write(&tx, &batch)?;
+    control.check()?;
+    control.check()?;
+    control.emit(
+        super::reader::Phase::Normalize,
+        3,
+        9,
+        Some("crafting_quests"),
+    )?;
     crafting_quests::write(&tx, &batch, &en, &localized, current)?;
+    control.check()?;
+    control.emit(super::reader::Phase::Normalize, 4, 9, Some("achievements"))?;
     achievements::write(&tx, &batch, &en, &localized, current, image_directory)?;
+    control.check()?;
+    control.emit(super::reader::Phase::Normalize, 5, 9, Some("companions"))?;
     companions::write(&tx, &batch, &en, &localized, current, image_directory)?;
+    control.check()?;
+    control.emit(super::reader::Phase::Normalize, 6, 9, Some("daevanion"))?;
     daevanion::write(&tx, &batch, &en, &localized, current, image_directory)?;
+    control.check()?;
+    control.emit(super::reader::Phase::Normalize, 7, 9, Some("world"))?;
     world::write(&tx, &batch, &en, &localized, current, image_directory)?;
-    if let Some(old) = &previous {
-        for row in old
-            .prepare("SELECT code,name_en,name_localized FROM stats")?
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                ))
-            })?
-        {
-            let (code, en, localized) = row?;
-            let same_locale = old
-                .query_row(
-                    "SELECT locale FROM localization_language WHERE id=1",
-                    [],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?
-                .as_deref()
-                == Some(locale);
-            tx.execute("UPDATE stats SET name_en=COALESCE(?1,name_en),name_localized=COALESCE(?2,name_localized) WHERE code=?3",params![en,if same_locale{localized}else{None},code])?;
-        }
-    }
+    pipeline::retain_stat_labels(&tx, previous.as_ref(), locale)?;
+    control.emit(
+        super::reader::Phase::Normalize,
+        8,
+        9,
+        Some("changes and coverage"),
+    )?;
     changes::record(
         &tx,
         previous.as_ref(),
@@ -602,6 +707,8 @@ pub fn export(
         &en,
         &localized,
     )?;
+    pipeline::coverage_report(&tx, validated, &batch)?;
+    control.check()?;
     tx.pragma_update(None, "user_version", 18)?;
     tx.commit()?;
     db.execute_batch("PRAGMA foreign_keys=ON")?;
@@ -683,6 +790,7 @@ pub fn export(
     if original.is_none() && output.exists() {
         return Err(invalid("catalogue appeared during export").into());
     }
+    control.emit(super::reader::Phase::Normalize, 9, 9, None)?;
     crate::engine_ini::storage::atomic_replace(
         output,
         &read_database(&staged)?,

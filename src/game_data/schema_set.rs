@@ -282,15 +282,16 @@ impl SchemaSet {
     }
 }
 
-struct Prepared {
-    root: std::path::PathBuf,
-    report: Decryption,
+pub(crate) struct Prepared {
+    pub(crate) root: std::path::PathBuf,
+    pub(crate) report: Decryption,
+    pub(crate) report_sha256: String,
 }
 impl Prepared {
-    fn open(root: &Path) -> io::Result<Self> {
+    pub(crate) fn open(root: &Path) -> io::Result<Self> {
         let root = root.canonicalize()?;
-        let report: Decryption =
-            serde_json::from_slice(&read_bounded(&root.join("decryption.json"), MAX_REPORT)?)?;
+        let report_bytes = read_bounded(&root.join("decryption.json"), MAX_REPORT)?;
+        let report: Decryption = serde_json::from_slice(&report_bytes)?;
         if report.payload_stage.as_deref() != Some("decrypted")
             || report.protection.as_deref() != Some(PROTECTION)
             || report.reader_revision.as_deref() != Some(reader_revision().as_str())
@@ -310,9 +311,13 @@ impl Prepared {
         {
             return Err(invalid("invalid prepared payload provenance"));
         }
-        Ok(Self { root, report })
+        Ok(Self {
+            root,
+            report,
+            report_sha256: hash(&report_bytes),
+        })
     }
-    fn read(&self, path: &str, table: bool) -> io::Result<Vec<u8>> {
+    pub(crate) fn read(&self, path: &str, table: bool) -> io::Result<Vec<u8>> {
         let asset = self
             .report
             .files
