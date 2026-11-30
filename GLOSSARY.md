@@ -110,6 +110,10 @@ _Avoid_: Valeur de référence, dégâts réellement infligés
 Comparaison des données observées dans deux builds du jeu pour repérer les entrées ajoutées, modifiées, supprimées ou inchangées, y compris leurs relations et tables de butin.
 _Avoid_: Historique complet des changements
 
+**Nouveautés du catalogue**:
+Ensemble des derniers changements observés pour les entrées suivies : ajouts, modifications et suppressions, accompagnés des builds concernés et des limites de comparaison. Une première extraction établit une référence et ne constitue pas un ensemble d'ajouts.
+_Avoid_: Historique détaillé des versions, comparateur interactif
+
 **Comparaison impossible**:
 Résultat attribué à une donnée lorsque les informations nécessaires ne sont pas comparables entre deux builds, notamment parce qu'elles sont illisibles ou manquantes.
 _Avoid_: Donnée supprimée, donnée inchangée
