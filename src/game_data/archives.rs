@@ -300,7 +300,11 @@ pub(super) fn destination(root: &Path, relative: &Path) -> io::Result<PathBuf> {
 }
 
 pub fn read_key(path: &Path) -> io::Result<[u8; 32]> {
-    let text = fs::read_to_string(path)?;
+    let mut text = String::new();
+    File::open(path)?.take(4097).read_to_string(&mut text)?;
+    if text.len() > 4096 {
+        return Err(invalid("archive key file exceeds size limit"));
+    }
     let lines: Vec<_> = text
         .lines()
         .map(str::trim)

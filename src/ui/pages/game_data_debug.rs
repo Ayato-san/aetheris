@@ -44,6 +44,7 @@ pub(crate) struct GameDataDebugPage {
     item_slider: Entity<Slider>,
     _slider_subscription: Subscription,
     path: Option<PathBuf>,
+    source_notice: Option<String>,
     family: Family,
     resource_family: ResourceFamily,
     resource_selector: Entity<Selector>,
@@ -152,6 +153,7 @@ impl GameDataDebugPage {
             resource_selector,
             _resource_subscription: resource_subscription,
             path: path.ok(),
+            source_notice: None,
             item: None,
             sprite: None,
             sprite_download_busy: false,
@@ -377,6 +379,29 @@ impl GameDataDebugPage {
                 .child(div().text_xs().child(if count==0 {format!("0 / {}",number(locale,total,Presentation::Integer))}else{format!("{}–{} / {}",number(locale,start+1,Presentation::Integer),number(locale,end,Presentation::Integer),number(locale,total,Presentation::Integer))}))
                 .child(Button::new("item-relations-next","→").disabled(end>=total || self.relation_busy).element().on_click(cx.listener(|page,_,_,cx|{page.relation_offset+=RELATION_PAGE_SIZE;page.reload_relations(cx);}))))
             .into_any_element()
+    }
+    pub(crate) fn set_source(
+        &mut self,
+        path: Option<PathBuf>,
+        notice: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.source_notice = notice;
+        if self.path != path {
+            self.path = path;
+            self.load_token += 1;
+            self.detail_token += 1;
+            self.entries = Arc::new(vec![]);
+            self.selected = None;
+            self.item = None;
+            self.definition = None;
+            self.sprite = None;
+            self.clear_relations(cx);
+            if self.path.is_some() {
+                self.reload(cx);
+            }
+        }
+        cx.notify();
     }
     pub(crate) fn activate(&mut self, cx: &mut Context<Self>) {
         // Returning to this page must preserve the selected record and its level.
@@ -733,6 +758,14 @@ impl Render for GameDataDebugPage {
             .min_h_0()
             .p_8()
             .gap_3()
+            .when_some(self.source_notice.as_ref(), |d, notice| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED))
+                        .child(notice.clone()),
+                )
+            })
             .child(
                 div()
                     .flex()

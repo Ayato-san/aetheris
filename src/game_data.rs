@@ -21,6 +21,7 @@ pub mod daevanion_graph;
 pub mod debug_browser;
 pub mod discovery;
 pub mod items;
+pub mod local;
 pub mod map_resources;
 pub mod map_textures;
 pub mod protection;
@@ -70,7 +71,15 @@ pub struct SourceMetadata {
 /// Builds a portable snapshot. Unknown identity remains unknown. The optional
 /// `aetheris-client.json` is a user-supplied declaration, never auto-generated.
 pub fn inventory(root: &Path) -> io::Result<Inventory> {
-    let archives = inspect(root)?;
+    inventory_from(root, inspect(root)?)
+}
+pub fn inventory_with_control(
+    root: &Path,
+    control: &mut reader::Control<'_>,
+) -> io::Result<Inventory> {
+    inventory_from(root, inspect_with_control(root, control)?)
+}
+fn inventory_from(root: &Path, archives: Vec<Archive>) -> io::Result<Inventory> {
     let metadata = root.join("aetheris-client.json");
     let mut evidence = discovery::steam_metadata(root)?;
     let client: Option<ClientIdentity> = match fs::read(&metadata) {
@@ -205,6 +214,16 @@ pub struct Archive {
 /// An unreadable directory, non-Unicode path, or changed file fails the entire
 /// inspection rather than silently publishing an incomplete inventory.
 pub fn inspect(root: &Path) -> io::Result<Vec<Archive>> {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut progress = |_| {};
+    inspect_with_control(root, &mut reader::Control::new(&cancel, &mut progress))
+}
+pub fn inspect_with_control(
+    root: &Path,
+    control: &mut reader::Control<'_>,
+) -> io::Result<Vec<Archive>> {
+    use std::io::Read;
+    control.check()?;
     if !fs::symlink_metadata(root)?.file_type().is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -220,6 +239,14 @@ pub fn inspect(root: &Path) -> io::Result<Vec<Archive>> {
             "no pak, utoc, or ucas files found",
         ));
     }
+    let total = paths
+        .iter()
+        .try_fold(0u64, |total, (path, _)| -> io::Result<u64> {
+            total
+                .checked_add(fs::metadata(path)?.len())
+                .ok_or_else(|| io::Error::other("archive size overflow"))
+        })?;
+    let mut completed = 0u64;
     paths
         .into_iter()
         .map(|(path, components)| {
@@ -230,7 +257,32 @@ pub fn inspect(root: &Path) -> io::Result<Vec<Archive>> {
             let mut file = File::open(&path)?;
             let before = file.metadata()?;
             let mut hash = Sha256::new();
-            let size = io::copy(&mut file, &mut hash)?;
+            let mut size = 0u64;
+            let mut buffer = vec![0; 256 * 1024];
+            loop {
+                control.check()?;
+                let n = file.read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buffer[..n]);
+                size += n as u64;
+                if size % (64 * 1024 * 1024) < n as u64 {
+                    control.emit(
+                        reader::Phase::Inventory,
+                        (completed + size) as usize,
+                        total as usize,
+                        Some(&components.join("/")),
+                    )?;
+                }
+            }
+            completed += size;
+            control.emit(
+                reader::Phase::Inventory,
+                completed as usize,
+                total as usize,
+                Some(&components.join("/")),
+            )?;
             let after = file.metadata()?;
             let current = fs::symlink_metadata(&path)?;
             if size != before.len()

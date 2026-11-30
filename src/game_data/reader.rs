@@ -11,6 +11,8 @@ use std::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
+    Inventory,
+    Publish,
     Mount,
     Extract,
     KeySearch,
