@@ -43,6 +43,13 @@ restent des étapes distinctes. Les commandes `probe-table` et `probe-skills`
 restent des diagnostics structurels. Un décodage réussi ne déclare pas la
 compatibilité d’un mapping avec toutes les versions/régions.
 
+Le [parcours lié au client (#43)](game-data-43.md) utilise désormais
+`build-catalogue request.json [sortie.sqlite]` : il vérifie les entrées avec le
+contrat de #42 avant ces mêmes projections. La commande `export-catalogue`
+ci-dessus reste l'outil exploratoire des mainteneurs. Les métriques par famille,
+contrôles de relations et origines de champs réutilisent les tables de provenance
+et couverture existantes ; aucun changement de format ou migration n'est requis.
+
 ## Extraction native des images de cartes
 
 ```sh
