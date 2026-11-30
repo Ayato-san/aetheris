@@ -49,6 +49,14 @@ pub(crate) fn render(
             )
             .on_click(cx.listener(|app, _, _, cx| app.navigate(Page::CombatHistory, cx))),
         )
+        .child(
+            nav_item(
+                "nav-game-data",
+                "Données du jeu",
+                current_page == Page::GameData,
+            )
+            .on_click(cx.listener(|app, _, _, cx| app.navigate(Page::GameData, cx))),
+        )
         .child(section_label("OPTIMISATION"))
         .child(
             nav_item(

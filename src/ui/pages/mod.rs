@@ -1,4 +1,5 @@
 pub(crate) mod engine_ini;
+pub(crate) mod game_data;
 pub(crate) mod home;
 
 #[cfg(debug_assertions)]

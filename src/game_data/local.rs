@@ -1,0 +1,334 @@
+//! Player-owned catalogue lifecycle. Consent is scoped to an installation and
+//! its observed inputs; workers never own the decision to activate a result.
+use super::{ClientIdentity, catalog::Result, reader::Progress};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+#[path = "local_io.rs"]
+mod disk;
+#[path = "local_service.rs"]
+mod service;
+pub use service::{Command, Service};
+
+pub fn directory() -> Result<PathBuf> {
+    Ok(crate::companion::data_directory()?.join("game-data"))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Consent {
+    #[default]
+    Offered,
+    Accepted,
+    Deferred,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    Profile,
+    Identity,
+    Container,
+    Codec,
+    Key,
+    Context,
+    Schema,
+    Coverage,
+    SourceChanged,
+    Cancelled,
+    Storage,
+}
+impl FailureKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Profile => "La lecture de ce client n’est pas configurée.",
+            Self::Identity => {
+                "La version ou la distribution de cette installation n’est pas établie."
+            }
+            Self::Container => {
+                "Un conteneur du jeu n’est pas pris en charge ou ne peut pas être lu."
+            }
+            Self::Codec => "Un codec nécessaire n’est pas pris en charge.",
+            Self::Key => "Le matériel de lecture local est absent ou incompatible.",
+            Self::Context => "Le contexte de protection AppVersion n’a pas été trouvé.",
+            Self::Schema => "Aucun schéma compatible n’est disponible pour ce client.",
+            Self::Coverage => {
+                "La lecture est incomplète ; le dernier catalogue valide est conservé."
+            }
+            Self::SourceChanged => {
+                "Le client a changé pendant la lecture. Relancez après sa mise à jour."
+            }
+            Self::Cancelled => "Traitement annulé ; le dernier catalogue valide est conservé.",
+            Self::Storage => "Le catalogue n’a pas pu être enregistré ou vérifié.",
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Failure {
+    pub kind: FailureKind,
+    pub detail: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    Local,
+    Supplied,
+    Previous,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Catalogue {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub client: ClientIdentity,
+    pub origin: Origin,
+    pub stale: bool,
+    pub installation: String,
+    pub stamp: String,
+    pub source_fingerprint: Option<String>,
+}
+impl Catalogue {
+    pub fn notice(&self) -> String {
+        format!(
+            "{} · {} / {}{}",
+            match self.origin {
+                Origin::Local => "Catalogue local",
+                Origin::Supplied => "Catalogue fourni",
+                Origin::Previous => "Catalogue précédent",
+            },
+            self.client.version,
+            self.client.region,
+            if self.stale {
+                " · données et noms potentiellement périmés"
+            } else {
+                ""
+            }
+        )
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Installation {
+    id: String,
+    root: PathBuf,
+    stamp: String,
+    profile: Option<PathBuf>,
+    client: Option<ClientIdentity>,
+    consent: Consent,
+    consent_stamp: Option<String>,
+    catalogue: Option<Catalogue>,
+    supplied: Option<Catalogue>,
+    failure: Option<Failure>,
+    report: Option<PathBuf>,
+    waiting_schema: bool,
+    attempted_schema: Option<String>,
+}
+impl Installation {
+    fn accepted(&self) -> bool {
+        self.consent == Consent::Accepted && self.consent_stamp.as_deref() == Some(&self.stamp)
+    }
+    fn observe(&mut self, stamp: String) {
+        if self.stamp != stamp {
+            self.stamp = stamp;
+            self.consent = Consent::Offered;
+            self.consent_stamp = None;
+            self.waiting_schema = false;
+            self.attempted_schema = None;
+            self.failure = None;
+            self.client = None;
+            if let Some(cache) = &mut self.catalogue {
+                cache.stale = true;
+            }
+        }
+    }
+    fn decide(&mut self, consent: Consent) {
+        self.consent = consent;
+        self.consent_stamp = Some(self.stamp.clone());
+        if consent != Consent::Accepted {
+            self.waiting_schema = false;
+        }
+    }
+    fn may_retry(&self, schema: &str) -> bool {
+        self.accepted() && self.waiting_schema && self.attempted_schema.as_deref() != Some(schema)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preferences {
+    format: u32,
+    selected: Option<String>,
+    installations: BTreeMap<String, Installation>,
+    network_updates: bool,
+    dismissed: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            format: 1,
+            selected: None,
+            installations: BTreeMap::new(),
+            network_updates: false,
+            dismissed: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct InstallationView {
+    pub id: String,
+    pub root: PathBuf,
+    pub client: Option<ClientIdentity>,
+    pub consent: Consent,
+    pub configured: bool,
+    pub current: bool,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    pub revision: u64,
+    pub installations: Vec<InstallationView>,
+    pub selected: Option<String>,
+    pub active: Option<Catalogue>,
+    pub progress: Option<Progress>,
+    pub busy: bool,
+    pub offer: bool,
+    pub network_updates: bool,
+    pub message: String,
+    pub failure: Option<Failure>,
+    pub report: Option<PathBuf>,
+    pub report_text: Option<String>,
+}
+
+fn key(path: &Path) -> String {
+    hex::encode(Sha256::digest(path.to_string_lossy().as_bytes()))
+}
+fn save(store: &Path, prefs: &Preferences) -> Result<()> {
+    crate::engine_ini::storage::atomic_replace(
+        &store.join("preferences.json"),
+        &serde_json::to_vec_pretty(prefs)?,
+        None,
+    )?;
+    Ok(())
+}
+fn load(store: &Path) -> Result<Preferences> {
+    use std::io::Read;
+    let path = store.join("preferences.json");
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Preferences::default()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut bytes = vec![];
+    file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err("Local catalogue preferences exceed limit".into());
+    }
+    let prefs: Preferences = serde_json::from_slice(&bytes)?;
+    if prefs.format != 1
+        || prefs
+            .selected
+            .as_ref()
+            .is_some_and(|id| !prefs.installations.contains_key(id))
+        || prefs
+            .installations
+            .iter()
+            .any(|(id, i)| id != &i.id || id != &key(&i.root))
+    {
+        return Err("Invalid local catalogue preferences".into());
+    }
+    Ok(prefs)
+}
+
+/// Consumers get a coherent immutable catalogue and its stale-name indication.
+/// The shared data.sqlite is mirrored separately for future cross-feature joins.
+pub fn active() -> Result<Option<Catalogue>> {
+    active_from(&directory()?)
+}
+fn active_from(store: &Path) -> Result<Option<Catalogue>> {
+    let path = store.join("active.json");
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    match std::fs::File::open(path) {
+        Ok(file) => {
+            file.take(16385).read_to_end(&mut bytes)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if bytes.len() > 16384 {
+        return Err("Invalid active catalogue metadata".into());
+    }
+    let active: Catalogue = serde_json::from_slice(&bytes)?;
+    if !active.path.is_file() {
+        return Ok(None);
+    }
+    if !active
+        .path
+        .canonicalize()?
+        .starts_with(store.canonicalize()?)
+        || active.sha256.len() != 64
+        || !active.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("Invalid active catalogue path or hash".into());
+    }
+    Ok(Some(active))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn installation() -> Installation {
+        Installation {
+            id: "a".into(),
+            root: "client".into(),
+            stamp: "build-a".into(),
+            profile: None,
+            client: None,
+            consent: Consent::Offered,
+            consent_stamp: None,
+            catalogue: None,
+            supplied: None,
+            failure: None,
+            report: None,
+            waiting_schema: false,
+            attempted_schema: None,
+        }
+    }
+    #[test]
+    fn schema_arrival_only_resumes_the_same_accepted_inputs() {
+        for decision in [
+            Consent::Offered,
+            Consent::Accepted,
+            Consent::Deferred,
+            Consent::Cancelled,
+        ] {
+            let mut i = installation();
+            i.decide(decision);
+            i.waiting_schema = true;
+            i.attempted_schema = Some("old".into());
+            assert_eq!(i.may_retry("new"), decision == Consent::Accepted);
+            assert!(!i.may_retry("old"));
+            i.observe("build-b".into());
+            assert!(!i.may_retry("new"));
+            assert_eq!(i.consent, Consent::Offered);
+        }
+    }
+    #[test]
+    fn returning_to_an_installation_does_not_copy_another_installations_consent() {
+        let mut a = installation();
+        a.decide(Consent::Accepted);
+        a.waiting_schema = true;
+        let mut b = installation();
+        b.stamp = "build-b".into();
+        b.decide(Consent::Deferred);
+        assert!(a.may_retry("new"));
+        assert!(!b.may_retry("new"));
+        a.decide(Consent::Cancelled);
+        assert!(!a.may_retry("new"));
+    }
+}

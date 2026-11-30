@@ -237,6 +237,10 @@ impl Drop for WriteAccess<'_> {
 }
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+/// Commit an already synced same-directory staging file without buffering it.
+pub(crate) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    replace(from, to)
+}
 pub fn atomic_replace(path: &Path, output: &[u8], expected: Option<&[u8]>) -> io::Result<()> {
     atomic_replace_checked(path, output, expected, || Ok(()))
 }

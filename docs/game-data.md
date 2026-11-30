@@ -225,7 +225,7 @@ contient les métadonnées de schémas validées, sans lignes de tables.
 | #43 | Parcours de normalisation lié au client et au contrat #42, projections des familles #77–83, provenance des champs prioritaires et métriques de couverture/références/traductions dans SQLite. Voir [contrat et vérification](game-data-43.md). |
 | #44 | Implémentée : validation des familles et tables requises, publication atomique, conservation, contrôle de source, progression, annulation, rapports, cache et purge ; interruption réelle du processus testée sous Linux et Windows. |
 | #45 | Préparation, signature, téléchargement HTTPS, repli hors ligne et vérification différée implémentés ; prise en charge du catalogue métier #43 et workflow de publication indépendant. Bundle initial réel préparé ; signature/publication initiales encore à exécuter. Voir [les ressources signées](game-data-resources.md). |
-| #46 | Intégration GPUI, consentement, report, progression, priorité, sélection persistée par installation et reprise après mise à jour de schéma à réaliser. |
+| #46 | [Page de production et gestionnaire local](game-data-local.md) : consentement, report, progression, annulation, priorité, cache par installation et reprise conditionnelle sur schéma implémentés. Parcours graphique complet sur client réel restant à valider. |
 | #47 | Correspondances réseau/définitions, intégration du combat et parcours réel complet à valider. |
 
 Références consultées : `LECTURE_FICHIERS_JEU.md` du workspace et copies locales

@@ -45,6 +45,7 @@ pub(crate) enum Page {
     Home,
     CombatHistory,
     EngineIni,
+    GameData,
     #[cfg(debug_assertions)]
     CombatDebug,
     #[cfg(debug_assertions)]
@@ -55,6 +56,8 @@ pub(crate) enum Page {
 
 pub(crate) struct AetherisApp {
     page: Page,
+    game_data: Entity<super::pages::game_data::GameDataPage>,
+    _catalogue_observer: Option<Subscription>,
     combat_history: Entity<super::pages::combat_history::CombatHistoryPage>,
     #[cfg(debug_assertions)]
     capture_debug: Entity<super::pages::combat_debug::CombatDebugPage>,
@@ -95,6 +98,8 @@ impl AetherisApp {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         let mut app = Self {
             page: Page::Home,
+            game_data: cx.new(super::pages::game_data::GameDataPage::new),
+            _catalogue_observer: None,
             combat_history: cx.new(super::pages::combat_history::CombatHistoryPage::new),
             #[cfg(debug_assertions)]
             capture_debug: cx.new(super::pages::combat_debug::CombatDebugPage::new),
@@ -195,7 +200,25 @@ impl AetherisApp {
             }
         })
         .detach();
+        app._catalogue_observer = Some(cx.observe(&app.game_data, |app, page, cx| {
+            #[cfg(debug_assertions)]
+            {
+                let state = &page.read(cx).state;
+                let path = state.active.as_ref().map(|c| c.path.clone());
+                let notice = state.active.as_ref().map(|c| c.notice());
+                app.game_data_debug
+                    .update(cx, |browser, cx| browser.set_source(path, notice, cx));
+            }
+            #[cfg(not(debug_assertions))]
+            let _ = (app, page);
+            cx.notify();
+        }));
         cx.on_app_quit(|app, cx| {
+            let catalogue = app.game_data.read(cx).service().map(|s| {
+                cx.background_spawn(async move {
+                    s.stop_and_join();
+                })
+            });
             app.flush_pending(cx);
             #[cfg(debug_assertions)]
             let capture = app
@@ -207,6 +230,9 @@ impl AetherisApp {
                     })
                 });
             async move {
+                if let Some(catalogue) = catalogue {
+                    catalogue.await;
+                }
                 #[cfg(debug_assertions)]
                 if let Some(capture) = capture {
                     capture.await;
@@ -242,6 +268,9 @@ impl AetherisApp {
             return;
         }
         self.game_status = status;
+        if let Some(service) = self.game_data.read(cx).service() {
+            service.set_playing(status != GameStatus::Stopped);
+        }
         if status.is_locked() {
             self.notice = None;
         }
@@ -1429,12 +1458,18 @@ impl Render for AetherisApp {
                                     _=>super::components::icons::CodeIcon::new(gpui::px(20.),gpui::px(20.),rgb(TEXT)).into_any_element(),
                                 })
                                 .child(div().text_size(gpui::px(super::theme::tokens::TOKEN_SM)).child(match self.page {
-                                    Page::Home=>"Accueil",Page::CombatHistory=>"Historique",Page::OverlayEditor=>"Overlay Editor",Page::EngineIni=>"Engine.ini",
+                                    Page::GameData=>"Données du jeu",Page::Home=>"Accueil",Page::CombatHistory=>"Historique",Page::OverlayEditor=>"Overlay Editor",Page::EngineIni=>"Engine.ini",
                                     #[cfg(debug_assertions)] Page::CombatDebug=>"Network Debug",
                                     #[cfg(debug_assertions)] Page::GameDataDebug=>"Database",
                                     #[cfg(debug_assertions)] Page::Gallery=>"Design System",
                                 })))
+                            .when(self.page != Page::GameData && self.game_data.read(cx).state.offer, |d| d.child(
+                                div().flex().items_center().gap_3().p_3()
+                                    .child("Des données du jeu peuvent être extraites.")
+                                    .child(super::components::Button::new("open-game-data","Ouvrir").element().on_click(cx.listener(|app,_,_,cx|app.navigate(Page::GameData,cx))))
+                                    .child(super::components::Button::new("defer-game-data","Plus tard").element().on_click(cx.listener(|app,_,_,cx|app.game_data.read(cx).send(aetheris::game_data::local::Command::Defer))))))
                             .child(match self.page {
+                                Page::GameData => self.game_data.clone().into_any_element(),
                                 Page::Home => self
                                     .home_viewport
                                     .element("home-viewport", |section, _, _| {
