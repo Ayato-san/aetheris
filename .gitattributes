@@ -1,0 +1,5 @@
+# Reader/schema fingerprints must remain identical in Windows and Linux builds.
+*.rs text eol=lf
+Cargo.lock text eol=lf
+resources/game-data/*.json text eol=lf
+resources/game-data/*.txt text eol=lf

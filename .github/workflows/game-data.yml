@@ -1,0 +1,69 @@
+name: Sign and publish game data
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: Reviewed release containing aetheris-game-data-unsigned.zip
+        type: string
+        required: true
+      source_sha256:
+        description: SHA-256 of the reviewed unsigned archive
+        type: string
+        required: true
+      revision:
+        description: Monotonically increasing resource revision
+        type: string
+        required: true
+      channel:
+        description: Independent resource channel
+        type: string
+        default: game-data-global
+        required: true
+permissions:
+  contents: write
+concurrency:
+  group: aetheris-game-data-publication
+  cancel-in-progress: false
+jobs:
+  resources:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      AETHERIS_PUBLIC_KEY: ${{ vars.AETHERIS_PUBLIC_KEY }}
+      RESOURCE_REVISION: ${{ inputs.revision }}
+      RESOURCE_CHANNEL: ${{ inputs.channel }}
+      SOURCE_TAG: ${{ inputs.source_tag }}
+      SOURCE_SHA256: ${{ inputs.source_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+      - name: Validate publication inputs
+        run: |
+          python3 - <<'PY'
+          import os, re
+          for name, pattern in [('AETHERIS_PUBLIC_KEY', r'[0-9a-fA-F]{64}'), ('SOURCE_SHA256', r'[0-9a-f]{64}'), ('SOURCE_TAG', r'[A-Za-z0-9][A-Za-z0-9_.-]*'), ('RESOURCE_REVISION', r'[1-9][0-9]*'), ('RESOURCE_CHANNEL', r'game-data-[a-z0-9_-]+')]:
+              if not re.fullmatch(pattern, os.environ[name]):
+                  raise SystemExit(f'Invalid {name}')
+          PY
+      - name: Test publication tooling
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          cargo test --locked --no-default-features --test game_data_resources
+      - name: Build resource tooling
+        run: cargo build --locked --release --no-default-features --bin aetheris-game-data
+      - name: Download reviewed archive
+        run: gh release download "$SOURCE_TAG" --repo "$GITHUB_REPOSITORY" --pattern aetheris-game-data-unsigned.zip --dir incoming
+      - name: Validate and stage reviewed resources
+        run: target/release/aetheris-game-data stage-resources incoming/aetheris-game-data-unsigned.zip "$SOURCE_SHA256" bundle
+      - name: Sign and verify resources
+        env:
+          AETHERIS_SIGNING_KEY: ${{ secrets.AETHERIS_SIGNING_KEY }}
+        run: |
+          target/release/aetheris-game-data sign-resources bundle
+          target/release/aetheris-game-data verify-resources bundle
+      - name: Publish revision and resource channel
+        run: python3 scripts/publish_game_data.py
