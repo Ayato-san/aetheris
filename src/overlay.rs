@@ -16,8 +16,8 @@ pub use windows::OverlayWindow as WidgetWindow;
 mod compass;
 #[cfg(any(windows, test))]
 mod guidance_visibility;
-pub mod notifications;
 pub mod network;
+pub mod notifications;
 pub mod widget;
 pub use compass::{CompassTick, ORIENTATION_UNAVAILABLE, Orientation, STALE_AFTER};
 

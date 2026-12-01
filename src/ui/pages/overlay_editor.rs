@@ -20,27 +20,51 @@ impl OverlayEditor {
         }
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-                if this.update(cx, |this, cx| {
-                    let frames = this.network.frames();
-                    if frames != this.network_frames {
-                        this.network_frames = frames;
-                        cx.notify();
-                    }
-                }).is_err() { break; }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                if this
+                    .update(cx, |this, cx| {
+                        let frames = this.network.frames();
+                        if frames != this.network_frames {
+                            this.network_frames = frames;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
             }
-        }).detach();
-        Self { settings, network, network_frames: Vec::new(), error }
+        })
+        .detach();
+        Self {
+            settings,
+            network,
+            network_frames: Vec::new(),
+            error,
+        }
     }
 }
 impl Render for OverlayEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let network = self.network_controls(cx);
-        let content = div().flex().flex_col().gap_4().p_6()
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .p_6()
             .child(div().text_2xl().child("Overlay Editor"))
-            .child(div().text_sm().text_color(rgb(theme::TEXT_MUTED)).child("Choisissez les widgets à afficher en jeu."))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(theme::TEXT_MUTED))
+                    .child("Choisissez les widgets à afficher en jeu."),
+            )
             .child(network)
-            .when_some(self.error.clone(), |d, error| d.child(div().text_color(rgb(theme::ACCENT)).child(error)));
+            .when_some(self.error.clone(), |d, error| {
+                d.child(div().text_color(rgb(theme::ACCENT)).child(error))
+            });
         ScrollContainer::new("overlay-editor", content).size_full()
     }
 }
