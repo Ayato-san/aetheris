@@ -15,6 +15,7 @@ pub use windows::OverlayWindow as WidgetWindow;
 
 #[cfg(any(windows, test))]
 mod guidance_visibility;
+pub mod notifications;
 pub mod widget;
 
 mod compass;
