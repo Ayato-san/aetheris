@@ -1458,7 +1458,7 @@ impl Render for AetherisApp {
                                     _=>super::components::icons::CodeIcon::new(gpui::px(20.),gpui::px(20.),rgb(TEXT)).into_any_element(),
                                 })
                                 .child(div().text_size(gpui::px(super::theme::tokens::TOKEN_SM)).child(match self.page {
-                                    Page::GameData=>"Données du jeu",Page::Home=>"Accueil",Page::CombatHistory=>"Historique",Page::OverlayEditor=>"Overlay Editor",Page::EngineIni=>"Engine.ini",
+                                    Page::GameData=>"Données du jeu",Page::Home=>"Accueil",Page::CombatHistory=>"Historique",Page::EngineIni=>"Engine.ini",
                                     #[cfg(debug_assertions)] Page::CombatDebug=>"Network Debug",
                                     #[cfg(debug_assertions)] Page::GameDataDebug=>"Database",
                                     #[cfg(debug_assertions)] Page::Gallery=>"Design System",
