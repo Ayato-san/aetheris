@@ -421,7 +421,13 @@ pub(super) fn project_with(
     .unwrap();
     tx.commit().unwrap();
     db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
-    integrity(&db).unwrap();
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    integrity(
+        &db,
+        &mut crate::game_data::reader::Control::new(&cancelled, &mut |_| {}),
+        false,
+    )
+    .unwrap();
     (db, summary)
 }
 #[test]
@@ -1553,4 +1559,31 @@ fn stat_expression_formats_come_from_client_definitions_and_keep_unknowns_null()
         .unwrap(),
         "not_researched"
     );
+}
+
+#[test]
+fn integrity_progress_distinguishes_structural_checks_from_foreign_key_failures() {
+    use crate::game_data::reader::{Control, Phase};
+    use std::sync::atomic::AtomicBool;
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("PRAGMA foreign_keys=OFF; CREATE TABLE parent(id INTEGER PRIMARY KEY); CREATE TABLE child(parent_id INTEGER REFERENCES parent(id)); INSERT INTO child VALUES(99);").unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut events = Vec::new();
+    let error = integrity(
+        &db,
+        &mut Control::new(&cancel, &mut |p| events.push(p)),
+        false,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("foreign keys"));
+    assert_eq!(events.len(), 2);
+    assert!(
+        events
+            .iter()
+            .all(|p| p.phase == Phase::Normalize && p.total == 17)
+    );
+    assert_eq!(events[0].path.as_deref(), Some("catalogue integrity"));
+    assert_eq!(events[1].path.as_deref(), Some("catalogue foreign keys"));
+    assert_eq!(events[0].completed, 12);
+    assert_eq!(events[1].completed, 13);
 }

@@ -19,6 +19,7 @@ pub enum Command {
     Add(PathBuf),
     Select(String),
     Profile(PathBuf),
+    Manifest(PathBuf),
     Accept,
     Defer,
     Cancel,
@@ -99,6 +100,7 @@ impl Service {
             Command::Select(_)
                 | Command::Add(_)
                 | Command::Profile(_)
+                | Command::Manifest(_)
                 | Command::Defer
                 | Command::Cancel
                 | Command::Accept
@@ -127,6 +129,11 @@ enum Task {
         added: Option<PathBuf>,
     },
     Inspect(Installation),
+    Profile {
+        installation: Installation,
+        path: PathBuf,
+        manifest: bool,
+    },
     Build {
         installation: Installation,
         run: String,
@@ -145,6 +152,9 @@ impl Task {
     fn installation(&self) -> Option<&str> {
         match self {
             Self::Inspect(i)
+            | Self::Profile {
+                installation: i, ..
+            }
             | Self::Build {
                 installation: i, ..
             }
@@ -168,6 +178,8 @@ enum Output {
         supplied: Option<Catalogue>,
         schema: String,
     },
+    Profile(PathBuf),
+    Manifest(PathBuf),
     Built(std::result::Result<disk::Built, disk::BuildFailure>),
     Activated(Catalogue),
     Resources {
@@ -224,6 +236,7 @@ fn snapshot(
     s.busy = busy;
     if !busy {
         s.progress = None;
+        s.progress_started_at = None;
     }
     s.installations = prefs
         .installations
@@ -233,7 +246,7 @@ fn snapshot(
             root: i.root.clone(),
             client: i.client.clone(),
             consent: i.consent,
-            configured: i.profile.is_some(),
+            manifest: i.manifest.clone(),
             current: i
                 .catalogue
                 .as_ref()
@@ -285,7 +298,7 @@ fn invalidate_active(
         if !matches || cache.stale {
             cache.stale = true;
             crate::engine_ini::storage::atomic_replace(
-                &store.join("active.json"),
+                &super::metadata_path(store, "active.json"),
                 &serde_json::to_vec(cache)?,
                 None,
             )?;
@@ -294,9 +307,34 @@ fn invalidate_active(
     Ok(())
 }
 
+fn remember_activation(store: &Path, prefs: &mut Preferences, cache: &Catalogue) -> Result<()> {
+    crate::engine_ini::storage::atomic_replace(
+        &super::metadata_path(store, "active.json"),
+        &serde_json::to_vec(&cache)?,
+        None,
+    )?;
+    // Only the published database survives a successful import.
+    // Drop per-installation candidates that cleanup will remove.
+    for i in prefs.installations.values_mut() {
+        for candidate in [&mut i.catalogue, &mut i.supplied] {
+            if candidate
+                .as_ref()
+                .is_some_and(|c| c.installation == cache.installation && c.sha256 == cache.sha256)
+            {
+                *candidate = Some(cache.clone());
+            } else {
+                *candidate = None;
+            }
+        }
+        i.report = None;
+    }
+    save(store, prefs)?;
+    Ok(())
+}
+
 fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Result<()> {
     fs::create_dir_all(store)?;
-    let _lease = crate::companion::Lease::acquire(&store.join(".manager.lock"))?;
+    let _lease = crate::companion::Lease::acquire(&super::metadata_path(store, "manager.lock"))?;
     let mut prefs = load(store)?;
     let mut active = None;
     let mut job: Option<Job> = None;
@@ -327,12 +365,14 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                     Command::Select(_)
                         | Command::Add(_)
                         | Command::Profile(_)
+                        | Command::Manifest(_)
                         | Command::Accept
                         | Command::Defer
                         | Command::Cancel
                 ) {
                     shared.cancel();
                 }
+                let manifest_selection = matches!(command, Command::Manifest(_));
                 match command {
                     Command::Discover => enqueue(
                         &mut queue,
@@ -361,15 +401,22 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                             }
                         }
                     }
-                    Command::Profile(path) => {
-                        if let Some(id) = prefs.selected.clone()
-                            && let Some(i) = prefs.installations.get_mut(&id)
-                        {
-                            i.profile = Some(path);
-                            i.decide(Consent::Offered);
-                            i.failure = None;
-                            i.waiting_schema = false;
-                            enqueue(&mut queue, Task::Inspect(i.clone()));
+                    Command::Profile(path) | Command::Manifest(path) => {
+                        if let Some(installation) = selected(&prefs) {
+                            message = if manifest_selection {
+                                "Vérification du manifeste Steam…"
+                            } else {
+                                "Vérification du profil de test…"
+                            }
+                            .into();
+                            enqueue(
+                                &mut queue,
+                                Task::Profile {
+                                    installation,
+                                    path,
+                                    manifest: manifest_selection,
+                                },
+                            );
                         }
                     }
                     Command::Accept => {
@@ -474,6 +521,7 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                 scope.as_deref(),
                 prefs.selected.as_deref(),
             ) {
+                let is_manifest = matches!(result, Ok(Output::Manifest(_)));
                 match result {
                     Ok(Output::Bootstrap(cache)) => active = cache,
                     Ok(Output::Discovered { found, added }) => {
@@ -486,6 +534,7 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                                     root: root.clone(),
                                     stamp: stamp.clone(),
                                     profile: None,
+                                    manifest: None,
                                     client: None,
                                     consent: Consent::Offered,
                                     consent_stamp: None,
@@ -578,6 +627,25 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                             }
                         }
                     }
+                    Ok(Output::Profile(path)) | Ok(Output::Manifest(path)) => {
+                        if let Some(id) = &prefs.selected
+                            && let Some(i) = prefs.installations.get_mut(id)
+                        {
+                            if is_manifest {
+                                i.profile = None;
+                                i.manifest = Some(path);
+                            } else {
+                                i.profile = Some(path);
+                            }
+                            i.decide(Consent::Offered);
+                            i.failure = None;
+                            i.waiting_schema = false;
+                            inspected.remove(&i.id);
+                            message =
+                                "Configuration détectée. Vérification de l’installation…".into();
+                            enqueue(&mut queue, Task::Inspect(i.clone()));
+                        }
+                    }
                     Ok(Output::Built(result)) => {
                         if let Some(id) = &prefs.selected
                             && let Some(i) = prefs.installations.get_mut(id)
@@ -608,13 +676,12 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                         }
                     }
                     Ok(Output::Activated(cache)) => {
-                        crate::engine_ini::storage::atomic_replace(
-                            &store.join("active.json"),
-                            &serde_json::to_vec(&cache)?,
-                            None,
-                        )?;
+                        remember_activation(store, &mut prefs, &cache)?;
                         message = cache.notice();
                         active = Some(cache);
+                        if let Err(error) = disk::clear_working_directory(store) {
+                            message.push_str(&format!(" · Nettoyage incomplet : {error}"));
+                        }
                     }
                     Ok(Output::Resources {
                         catalogue,
@@ -653,7 +720,11 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                             && let Some(i) = prefs.installations.get_mut(id)
                         {
                             i.failure = Some(Failure {
-                                kind: FailureKind::Storage,
+                                kind: match finished.task {
+                                    Task::Profile { manifest: true, .. } => FailureKind::Identity,
+                                    Task::Profile { .. } => FailureKind::Profile,
+                                    _ => FailureKind::Storage,
+                                },
                                 detail: error.to_string(),
                             });
                             let report = store
@@ -748,16 +819,46 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                 let handle = thread::Builder::new()
                     .name("catalogue-worker".into())
                     .spawn(move || {
-                        let mut last = Instant::now() - Duration::from_secs(1);
+                        let started = Instant::now();
+                        let mut step_started = started;
+                        let mut last_step = None;
+                        let mut log = if let Task::Build { run, .. } = &task_worker {
+                            let reports = store.join("reports");
+                            let _ = fs::create_dir_all(&reports);
+                            fs::File::create(reports.join(format!("{run}.progress.jsonl"))).ok()
+                        } else {
+                            None
+                        };
+                        let mut last = started - Duration::from_secs(1);
                         let mut progress = |p: Progress| {
+                            let now = Instant::now();
+                            let step = (p.phase, p.path.clone());
+                            let changed = last_step.as_ref() != Some(&step);
+                            let immediate = changed && (p.phase == game_data::reader::Phase::Normalize
+                                || last_step.as_ref().is_none_or(|(phase, _)| *phase != p.phase));
+                            if changed {
+                                if p.phase == game_data::reader::Phase::Normalize
+                                    && let Some(log) = log.as_mut()
+                                {
+                                    use std::io::Write;
+                                    let _ = writeln!(log, "{}", serde_json::json!({
+                                        "progress": &p,
+                                        "elapsed_ms": now.duration_since(started).as_millis(),
+                                        "previous_step_ms": now.duration_since(step_started).as_millis()
+                                    }));
+                                }
+                                step_started = now;
+                                last_step = Some(step);
+                            }
                             if shared_worker.playing.load(Ordering::Acquire) {
                                 thread::sleep(Duration::from_millis(4));
                             }
                             if shared_worker.epoch.load(Ordering::Acquire) == epoch
-                                && last.elapsed() >= Duration::from_millis(200)
+                                && (immediate || last.elapsed() >= Duration::from_millis(200))
                             {
                                 let mut s = shared_worker.snapshot.lock().unwrap();
                                 s.progress = Some(p);
+                                s.progress_started_at = Some(step_started);
                                 s.revision += 1;
                                 last = Instant::now();
                             }
@@ -769,6 +870,14 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                                 &mut Control::new(&cancel, &mut progress),
                             )
                         });
+                        if let Some(log) = log.as_mut() {
+                            use std::io::Write;
+                            let _ = writeln!(log, "{}", serde_json::json!({
+                                "event": "worker_finished",
+                                "elapsed_ms": started.elapsed().as_millis(),
+                                "last_step_ms": step_started.elapsed().as_millis()
+                            }));
+                        }
                         let _ = tx.send(result);
                     })?;
                 job = Some(Job {
@@ -791,6 +900,15 @@ fn clone_task(t: &Task) -> Task {
             added: added.clone(),
         },
         Task::Inspect(i) => Task::Inspect(i.clone()),
+        Task::Profile {
+            installation,
+            path,
+            manifest,
+        } => Task::Profile {
+            installation: installation.clone(),
+            path: path.clone(),
+            manifest: *manifest,
+        },
         Task::Build { installation, run } => Task::Build {
             installation: installation.clone(),
             run: run.clone(),
@@ -814,6 +932,19 @@ fn clone_task(t: &Task) -> Task {
 
 fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output> {
     match task {
+        Task::Profile { path, manifest, .. } => {
+            if manifest {
+                let m = game_data::discovery::steam_manifest(&path)?;
+                if m.app_id != "3393110" {
+                    return Err(
+                        "Le manifeste sélectionné ne correspond pas à AION2 (3393110).".into(),
+                    );
+                }
+                Ok(Output::Manifest(path.canonicalize()?))
+            } else {
+                Ok(Output::Profile(disk::validate_profile(&path)?))
+            }
+        }
         Task::Bootstrap => {
             let cache = super::active_from(store).ok().flatten();
             if let Some(cache) = cache
@@ -827,14 +958,9 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
             if existing.exists()
                 && let Ok(client) = disk::catalogue_identity(&existing)
             {
-                let output = store
-                    .join("existing")
-                    .join(disk::random()?)
-                    .join("data.sqlite");
-                fs::create_dir_all(output.parent().unwrap())?;
-                let sha256 = disk::copy(&existing, &output, control)?;
+                let sha256 = disk::hash(&existing, control)?;
                 let cache = Catalogue {
-                    path: output,
+                    path: existing,
                     sha256,
                     client,
                     origin: Origin::Previous,
@@ -844,7 +970,7 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
                     source_fingerprint: None,
                 };
                 crate::engine_ini::storage::atomic_replace(
-                    &store.join("active.json"),
+                    &super::metadata_path(store, "active.json"),
                     &serde_json::to_vec(&cache)?,
                     None,
                 )?;
@@ -854,7 +980,7 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
         }
         Task::Discover { prefs, added } => {
             let mut found = disk::discover(&prefs)?;
-            let added = added.map(|p| p.canonicalize()).transpose()?;
+            let added = added.map(|p| disk::installation_root(&p)).transpose()?;
             if let Some(root) = &added {
                 let storage = store.canonicalize()?;
                 if root.starts_with(&storage) || storage.starts_with(root) {
@@ -871,7 +997,7 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
             Ok(Output::Discovered { found, added })
         }
         Task::Inspect(i) => {
-            let stamp = disk::stamp(&i.root, i.profile.as_deref())?;
+            let stamp = disk::stamp_installation(&i)?;
             let client = disk::identity(&i);
             let mut local = i
                 .catalogue
@@ -902,8 +1028,9 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
             &run,
             control,
         ))),
-        Task::Activate(cache) => {
+        Task::Activate(mut cache) => {
             disk::mirror(store, &cache, control)?;
+            cache.path = super::shared_path(store);
             Ok(Output::Activated(cache))
         }
         Task::Resources {
@@ -913,7 +1040,7 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
             source,
         } => {
             let client = disk::identity(&i).or(i.client.clone()).ok_or(
-                "Sélectionnez un profil identifiant le client avant de préparer ses ressources.",
+                "Lancez d’abord la lecture du client pour identifier sa distribution. Vous pourrez ensuite rechercher les ressources compatibles.",
             )?;
             let key = crate::companion::manifest::public_key()?;
             let resource_store = disk::resource_store(store, &client);
@@ -973,14 +1100,21 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
             }
             use std::io::Read;
             let mut bytes = vec![];
-            fs::File::open(path)?.take(32768).read_to_end(&mut bytes)?;
+            fs::File::open(&path)?.take(32768).read_to_end(&mut bytes)?;
             let mut text = String::from_utf8_lossy(&bytes).into_owned();
+            if let Ok(file) = fs::File::open(path.with_extension("progress.jsonl")) {
+                let mut extra = vec![];
+                file.take(32768usize.saturating_sub(text.len()) as u64)
+                    .read_to_end(&mut extra)?;
+                text.push_str("\nprogress.jsonl\n");
+                text.push_str(&String::from_utf8_lossy(&extra));
+            }
             if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
                 && let Some(work) = value.get("work_directory").and_then(|v| v.as_str())
                 && let Ok(work) = Path::new(work).canonicalize()
                 && work.starts_with(store.join("work").canonicalize()?)
             {
-                for name in ["reader.json", "catalogue.json"] {
+                for name in ["reader.json", "images.json", "catalogue.json"] {
                     if let Ok(file) = fs::File::open(work.join(name)) {
                         let remaining = 32768usize.saturating_sub(text.len());
                         if remaining == 0 {
@@ -1001,6 +1135,102 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn publication_cleans_workspace_and_restarts_from_the_shared_database() {
+        let root =
+            std::env::temp_dir().join(format!("aetheris-published-{}", disk::random().unwrap()));
+        let store = root.join("game-data");
+        let work = store.join("work/run/images");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("decoded.png"), b"temporary image").unwrap();
+        let path = disk::catalogue_path(&store, "candidate");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA application_id=1095059796; PRAGMA user_version=18; CREATE TABLE client_version(id INTEGER,steam_build TEXT);INSERT INTO client_version VALUES(1,'123');CREATE TABLE catalogue_manifest(id INTEGER,build_id INTEGER,region TEXT,region_state TEXT);INSERT INTO catalogue_manifest VALUES(1,1,'global','verified'); CREATE TABLE images(data BLOB); INSERT INTO images VALUES(X'010203');").unwrap();
+        drop(db);
+        let cancel = AtomicBool::new(false);
+        let mut progress = |_| {};
+        let mut control = Control::new(&cancel, &mut progress);
+        let candidate = Catalogue {
+            sha256: disk::hash(&path, &mut control).unwrap(),
+            path,
+            client: game_data::ClientIdentity {
+                version: "123".into(),
+                region: "global".into(),
+            },
+            origin: Origin::Local,
+            stale: false,
+            installation: key(&root.join("client")),
+            stamp: "one".into(),
+            source_fingerprint: None,
+        };
+        let Output::Activated(published) =
+            execute(&store, Task::Activate(candidate.clone()), &mut control).unwrap()
+        else {
+            panic!("expected publication")
+        };
+        let installation = Installation {
+            id: candidate.installation.clone(),
+            root: root.join("client"),
+            stamp: candidate.stamp.clone(),
+            profile: None,
+            manifest: None,
+            client: Some(candidate.client.clone()),
+            consent: Consent::Accepted,
+            consent_stamp: Some(candidate.stamp.clone()),
+            catalogue: Some(candidate.clone()),
+            supplied: None,
+            failure: None,
+            report: Some(store.join("reports/old.json")),
+            waiting_schema: false,
+            attempted_schema: None,
+        };
+        let mut other = installation.clone();
+        other.root = root.join("other-client");
+        other.id = key(&other.root);
+        other.catalogue.as_mut().unwrap().installation = other.id.clone();
+        let other_id = other.id.clone();
+        let mut prefs = Preferences {
+            selected: Some(installation.id.clone()),
+            ..Preferences::default()
+        };
+        prefs
+            .installations
+            .insert(installation.id.clone(), installation);
+        prefs.installations.insert(other.id.clone(), other);
+        remember_activation(&store, &mut prefs, &published).unwrap();
+        disk::clear_working_directory(&store).unwrap();
+        assert_eq!(fs::read_dir(&store).unwrap().count(), 0);
+        assert_eq!(published.path, root.join("data.sqlite"));
+        assert_eq!(
+            super::super::active_from(&store).unwrap(),
+            Some(published.clone())
+        );
+        assert!(super::super::metadata_path(&store, "preferences.json").is_file());
+        let saved = load(&store).unwrap();
+        assert_eq!(selected(&saved).unwrap().catalogue, Some(published.clone()));
+        assert!(saved.installations[&other_id].catalogue.is_none());
+        let Output::Bootstrap(Some(restarted)) =
+            execute(&store, Task::Bootstrap, &mut control).unwrap()
+        else {
+            panic!("expected existing database")
+        };
+        assert_eq!(restarted, published);
+        assert_eq!(fs::read_dir(&store).unwrap().count(), 0);
+        let db = rusqlite::Connection::open(&restarted.path).unwrap();
+        assert_eq!(
+            db.query_row("SELECT data FROM images", [], |r| r.get::<_, Vec<u8>>(0))
+                .unwrap(),
+            vec![1, 2, 3]
+        );
+        drop(db);
+        // A subsequent import can start from the published database after cleanup.
+        let next = disk::catalogue_path(&store, "next");
+        fs::create_dir_all(next.parent().unwrap()).unwrap();
+        disk::copy(&restarted.path, &next, &mut control).unwrap();
+        assert_eq!(disk::catalogue_identity(&next).unwrap(), restarted.client);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn late_results_cannot_activate_after_a_to_b_to_a_or_cancel() {
         assert!(eligible(1, 1, Some("a"), Some("a")));
@@ -1025,17 +1255,15 @@ mod tests {
         let failed = wait(&service, |s| {
             s.failure
                 .as_ref()
-                .is_some_and(|f| f.kind == FailureKind::Profile)
+                .is_some_and(|f| f.kind == FailureKind::Identity)
         });
         assert!(failed.report.as_ref().unwrap().is_file());
         service.send(Command::Report);
         let report = wait(&service, |s| s.report_text.is_some());
-        assert!(
-            report
-                .report_text
-                .unwrap()
-                .contains("Choose a local reading profile")
-        );
+        let report_text = report.report_text.unwrap();
+        assert!(report_text.contains("Manifeste Steam introuvable"));
+        assert!(report_text.contains("progress.jsonl"));
+        assert!(report_text.contains("worker_finished"));
         service.send(Command::Cancel);
         wait(&service, |s| {
             s.installations
@@ -1056,6 +1284,50 @@ mod tests {
                 .unwrap()
                 .consent,
             Consent::Cancelled
+        );
+        service.stop_and_join();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn steam_manifest_is_accepted_without_creating_or_loading_a_json_profile() {
+        let root =
+            std::env::temp_dir().join(format!("aetheris-manifest-{}", disk::random().unwrap()));
+        let store = root.join("game-data");
+        let client = root.join("client");
+        fs::create_dir_all(client.join("Content/Paks")).unwrap();
+        fs::write(client.join("Content/Paks/test.pak"), b"fixture").unwrap();
+        let manifest = root.join("appmanifest_3393110.acf");
+        fs::write(&manifest,r#""AppState" { "appid" "3393110" "installdir" "client" "buildid" "26581260" "StateFlags" "4" }"#).unwrap();
+        let service = Service::start(store.clone()).unwrap();
+        service.set_playing(false);
+        service.send(Command::Add(client));
+        wait(&service, |s| s.selected.is_some() && !s.busy);
+        service.send(Command::Manifest(manifest.clone()));
+        wait(&service, |s| {
+            !s.busy && s.installations.iter().any(|i| i.manifest.is_some())
+        });
+        let saved = selected(&load(&store).unwrap()).unwrap();
+        assert!(saved.profile.is_none());
+        assert_eq!(saved.manifest, Some(manifest.canonicalize().unwrap()));
+        service.send(Command::Accept);
+        let result = wait(&service, |s| s.failure.is_some());
+        assert!(!matches!(
+            result.failure.unwrap().kind,
+            FailureKind::Profile | FailureKind::Identity | FailureKind::Key
+        ));
+        // A bad subsequent file must preserve the working manifest selection.
+        let invalid = root.join("wrong.json");
+        fs::write(&invalid, b"{}").unwrap();
+        service.send(Command::Manifest(invalid));
+        wait(&service, |s| {
+            s.failure
+                .as_ref()
+                .is_some_and(|f| f.kind == FailureKind::Identity)
+        });
+        assert_eq!(
+            selected(&load(&store).unwrap()).unwrap().manifest,
+            saved.manifest
         );
         service.stop_and_join();
         let _ = fs::remove_dir_all(root);

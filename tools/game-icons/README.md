@@ -1,6 +1,9 @@
 # Extraction des icônes du catalogue
 
-Outil hors de l’application pour extraire les textures référencées par
+Référence hors ligne pour vérifier l’extracteur natif Rust intégré à
+l’application. Ce programme C# n’est pas lancé sur le poste du joueur.
+
+Outil pour extraire les textures référencées par
 `catalogue_icons`, à partir des archives locales Aion 2. Il produit des PNG avec
 transparence et un rapport `extraction.json`. Il ne modifie ni les archives du
 jeu, ni SQLite. .NET n’est pas une dépendance du client Aetheris.
@@ -195,8 +198,9 @@ SQLite avec leur provenance ; .NET reste propre à cet outil hors ligne.
 Les cartes disposent maintenant d’un extracteur natif Rust :
 `aetheris-game-data extract-world-maps <paks> <mapping.usmap> <key-file> <output>`
 ([instructions](../../docs/game-data-export.md#extraction-native-des-images-de-cartes)).
-Cet outil C# reste la référence de comparaison hors ligne, et le convertisseur
-actuel des icônes/sprites ; le chemin natif des cartes ne le lance pas.
+Cet outil C# reste la référence de comparaison hors ligne. Le parcours local de
+l’application utilise les lecteurs Rust pour les icônes, sprites et cartes,
+puis transmet le dossier combiné au générateur SQLite. Il ne lance pas cet outil.
 Les transformations géographiques et les rapprochements entre configurations
 WorldMap et noms des niveaux ne sont pas déclarés vérifiés par cet export.
 
