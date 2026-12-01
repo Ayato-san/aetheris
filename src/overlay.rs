@@ -21,9 +21,12 @@ mod compass;
 pub use compass::{CompassTick, ORIENTATION_UNAVAILABLE, Orientation, STALE_AFTER};
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default)]
 pub struct Settings {
     pub compass: bool,
+    /// Keep preferences owned by widgets developed on other branches.
+    #[serde(flatten)]
+    pub extensions: std::collections::BTreeMap<String, serde_json::Value>,
 }
 impl Settings {
     pub fn load(path: &Path) -> crate::capture::Result<Self> {
@@ -152,12 +155,32 @@ mod tests {
         assert!(orientation.ticks(now + STALE_AFTER).is_none());
     }
     #[test]
+    fn settings_preserve_preferences_owned_by_other_widgets() {
+        let saved = serde_json::json!({"example_widget": {"enabled": true}});
+        let settings: Settings = serde_json::from_value(saved.clone()).unwrap();
+        assert!(!settings.compass);
+        assert_eq!(
+            serde_json::to_value(settings).unwrap()["example_widget"],
+            saved["example_widget"]
+        );
+    }
+    #[test]
     fn activation_survives_restart() {
         let path =
             std::env::temp_dir().join(format!("aetheris-overlay-{}.json", std::process::id()));
-        Settings { compass: true }.save(&path).unwrap();
+        Settings {
+            compass: true,
+            ..Settings::default()
+        }
+        .save(&path)
+        .unwrap();
         assert!(Settings::load(&path).unwrap().compass);
-        Settings { compass: false }.save(&path).unwrap();
+        Settings {
+            compass: false,
+            ..Settings::default()
+        }
+        .save(&path)
+        .unwrap();
         assert!(!Settings::load(&path).unwrap().compass);
         std::fs::remove_file(path).unwrap();
     }
