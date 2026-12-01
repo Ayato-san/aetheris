@@ -10,11 +10,17 @@ use std::{
 };
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use windows::OverlayWindow as WidgetWindow;
+
+#[cfg(any(windows, test))]
+mod guidance_visibility;
+pub mod widget;
 
 mod compass;
 pub use compass::{CompassTick, ORIENTATION_UNAVAILABLE, Orientation, STALE_AFTER};
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub compass: bool,

@@ -1,55 +1,86 @@
-# Premier jalon de l’overlay
+# Socle commun des widgets d’overlay
 
-État actuel : l’overlay d’orientation est temporairement retiré de l’application,
-car le suivi réseau ne fournit pas de cap fiable. La page n’est plus enregistrée
-et son activation sauvegardée est ignorée au démarrage. Le code est conservé pour
-une reprise après validation de la source. Les détails et les essais ci-dessous
-décrivent cette implémentation en attente de réactivation.
+## Interface commune des widgets
 
-La page Overlay Editor conserve l’activation
-de la boussole dans le dossier de données utilisateur, indépendamment de la
-disponibilité du service. Une erreur d’écriture restaure le choix précédent et
-s’affiche dans la page. Réessayer recrée la connexion sans modifier ce choix.
+`overlay::widget` fournit la configuration et le cycle de présentation communs.
+Chaque widget fournit son contenu via `WidgetContent::snapshot` ; le rendu reçoit
+une copie sans conserver le verrou du suivi réseau. `None` masque le widget.
+`Widget::new`, `configure`, `update_content` et `show` permettent de l’initialiser,
+de modifier ses réglages, de remplacer son contenu et de produire son affichage.
 
-La fenêtre Windows est séparée de GPUI : layered, transparente aux clics, sans
-activation et absente de la barre des tâches. Toutes ses ressources Win32/GDI
-appartiennent à son thread. Elle suit les coordonnées client de la fenêtre
-au premier plan, après vérification de son exécutable avec les noms déjà reconnus
-par Aetheris. Une fenêtre réduite, non identifiable ou inaccessible masque
-la bande. La vérification s’effectue toutes les 50 ms, indépendamment des appels
-au service réseau. Le plein écran exclusif reste hors périmètre.
+| Réglage | Comportement |
+| --- | --- |
+| `x`, `y` | Position en pixels par rapport à la zone client du jeu. |
+| `width`, `height` | Largeur et hauteur maximale avant zoom, de 1 à 4096 pixels. La hauteur affichée suit le contenu jusqu’à cette limite. |
+| `enabled` | Activation du widget ; avec un consommateur réseau, abonnement à ses opcodes uniquement pendant l’activation. |
+| `privacy` | `Public` ou `ExcludeFromCapture`. Un widget privé reste masqué si les protections natives et la qualification de capture ne sont pas vérifiées. |
+| `growth` | `TopDown` conserve le haut à `y`, `BottomUp` conserve le bas à `y`. L’ordre du contenu reste identique. |
+| `zoom` | Facteur de 0,25 à 4 : `1.0` vaut 100 %. Agrandit le contenu et le fond autour de l’ancrage, sans déplacer `x` et `y`. La taille finale reste limitée à 4096 pixels par axe. |
+| `opacity` | Opacité de tout le widget entre 0 et 1. |
+| `background_opacity` | Opacité du fond entre 0 et 1, multipliée par l’opacité globale. Un fond à 0 conserve le contenu visible. |
 
-Le lecteur IPC partagé distribue des lots immuables avec des files bornées à
-huit lots par abonné. Combat Debug conserve sa sauvegarde explicite ; l’overlay
-consulte les lots en mémoire sans copier les corps ni écrire de capture.
-Un abonné trop lent perd son abonnement avec une erreur explicite, sans
-interrompre les autres. Le dernier abonnement libéré ferme la connexion après
-le poll en cours. Une interface demandée explicitement doit correspondre à
-celle du lecteur actif ; un abonnement automatique réutilise le lecteur actif.
+Les configurations invalides sont rejetées avant modification du widget.
+Sous Windows, `WidgetWindow::new` affiche automatiquement un contenu `TextFrame`
+lorsque le jeu est au premier plan. `configure` applique les réglages et
+`update_content` remplace le contenu. Une source personnalisée peut produire un
+nouveau `TextFrame` depuis son modèle à chaque actualisation, toutes les 50 ms.
+Le même moteur natif prend en charge la géométrie, le zoom, les deux opacités,
+le passage des clics, le masquage et l’exclusion des captures.
 
-Aucun opcode d’orientation n’est encore sélectionné ou décodé. Le traitement
-commun de messages et les abonnements par opcode devront être raccordés lors
-de la validation d’une source ; ce jalon partage l’acquisition seulement.
-`Runtime::update_orientation` constitue l’entrée pour un futur décodeur avec
-attribution au personnage local et calibration validées. Le modèle rejette les
-angles non finis, normalise les angles finis et expire les échantillons au bout
-de trois secondes. Le rendu utilise les graduations de ce modèle ; sans entrée
-validée, il affiche « orientation indisponible ». Les tests de données contrôlées
-ne valident pas le protocole du jeu. Voir [l’ADR 10](adr/0010-overlay-widgets-and-orientation.md).
+```rust
+use aetheris::overlay::{WidgetWindow, widget::{Growth, TextFrame, WidgetConfig}};
 
-## Vérification manuelle sous Windows
+let widget = WidgetWindow::new(
+    WidgetConfig {
+        x: 20,
+        y: 500,
+        growth: Growth::BottomUp,
+        zoom: 1.25,
+        background_opacity: 0.5,
+        ..WidgetConfig::default()
+    },
+    TextFrame { text: "Mon widget".into(), height: 40 },
+)?;
+widget.update_content(TextFrame { text: "Contenu actualisé".into(), height: 60 })?;
+// Conserver `widget` pendant toute sa durée d’affichage.
+```
 
-- Activer la boussole, fermer et rouvrir Aetheris : le choix reste activé.
-- Vérifier l’attente du jeu, puis lancer Aion 2 en fenêtre et sans bordure.
-- Vérifier la position de la bande après déplacement du jeu et sur un autre écran.
-- Cliquer à travers la bande : le jeu reçoit les clics et garde le focus.
-- Passer dans une autre application, réduire le jeu puis revenir : la bande se
-  masque et réapparaît sans activer Aetheris.
-- Arrêter le service : l’éditeur signale l’erreur et conserve l’activation.
-  Relancer le service et utiliser Réessayer la connexion.
-- Démarrer Combat Debug sur la même interface, désactiver la boussole et vérifier
-  que l’enregistrement continue. Faire également l’essai dans l’ordre inverse.
-- Vérifier qu’activer la boussole seule n’ajoute aucune session de capture en base.
+Pour un widget alimenté par le réseau, `WidgetWindow::with_consumer` associe une
+source de contenu à un `capture::widgets::Consumer` qui déclare ses opcodes et ses
+filtres d’entités. `configure` gère alors aussi l’abonnement suivant `enabled`.
+`WidgetSubscription` fournit ce même cycle aux widgets ayant un rendu spécifique. La désactivation retire l’abonnement et réinitialise le
+suivi ; les livraisons déjà en attente sont ignorées. Le dernier désabonnement
+libère le pipeline partagé. Détruire le widget arrête sa fenêtre et son abonnement.
 
-La calibration et la validation de la source exigent ensuite les actions
-contrôlées de [la note d’analyse passive](orientation-passive-research.md).
+
+## Traitement partagé
+
+`capture::widgets` utilise le lecteur IPC de `capture::shared`, également utilisé
+par Combat Debug. Les widgets partagent un réassembleur incrémental, le tramage
+et la décompression, puis déclarent leurs besoins par opcode et entité.
+Les annonces de découverte restent analysées sans filtre d’entité ; les retraits
+et mouvements ne sont distribués que pour les identifiants suivis. Les filtres
+sont réévalués entre deux messages, même dans une enveloppe compressée.
+
+La direction serveur est attribuée à l’adresse locale connue de la capture,
+sans deviner les ports. Le flux doit être synchronisé par trois ticks serveur
+cohérents. Une seule connexion synchronisée alimente le monde suivi. Les corps
+client chiffrés restent ignorés ; aucun filtrage ne prétend y lire les opcodes.
+Combat Debug garde son analyse et sa sauvegarde explicites des preuves brutes.
+Une nouvelle connexion TCP reste candidate jusqu’à cette synchronisation : son
+SYN, ses erreurs, sa fermeture ou ses trous de réassemblage n’effacent pas le
+monde de la connexion du jeu déjà reconnue. Après remplacement par une nouvelle
+connexion reconnue, les paquets de l’ancienne connexion ne reprennent pas le suivi.
+
+Les buffers sont bornés à huit flux, 1 Mio de tampon et d’historique par flux,
+128 segments en attente et 8 Mio de décompression par alimentation, sur quatre
+niveaux au maximum. Trois secondes sans progression du réassemblage en attente,
+un chevauchement contradictoire, un paquet tronqué ou dix secondes de silence
+du flux synchronisé invalident le suivi. Les données conservées par les consommateurs ont leurs propres limites.
+
+La boussole reste retirée tant que sa source passive n’est pas validée.
+
+Les fenêtres privées vérifient leur affinité et la composition DWM à chaque affichage.
+La qualification reste limitée à Windows 26200.9711, OBS 33.0.1 et au style de jeu
+validé par les essais de capture du 13–14 novembre 2026 ; les autres configurations
+restent masquées.
