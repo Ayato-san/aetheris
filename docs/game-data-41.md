@@ -15,8 +15,10 @@ Le dossier de travail doit être neuf, son parent doit exister, et il doit se
 trouver hors des archives. Aucun fichier du jeu ni catalogue actif n’est modifié.
 Les deux fichiers de matériel cryptographique remplissent des rôles distincts :
 AES des archives et dérivation des clés du manifeste. Le moteur ne remplace pas
-l’un par l’autre lorsqu’une étape échoue. Leurs valeurs ne sont ni embarquées,
-ni ajoutées aux rapports.
+l’un par l’autre lorsqu’une étape échoue. La commande CLI reçoit ces valeurs explicitement et ne les ajoute pas aux rapports.
+Le parcours de l’application #46 fournit automatiquement les éléments du build
+pris en charge depuis ses ressources intégrées ; il ne demande aucun fichier de
+clé au joueur.
 
 1. Monter les PAK v11 et IoStore v5, en contrôlant index, plages, partitions et
    formats nécessaires. Les patchs remplacent la version précédente ; les
@@ -100,9 +102,10 @@ lors de la préparation de la distribution, suivie dans #45.
 Aucune DLL propriétaire Oodle, aucun binaire CUE4Parse, aucun module ACL/RTM et
 aucun programme .NET n’est requis pour cette lecture. Les formats ont été
 confrontés aux références épinglées dans [la protection](game-data-protection.md),
-sans intégrer leurs scripts ou leurs ressources au binaire distribué. Les clés,
-mappings et données du jeu restent des entrées locales : cette validation ne
-les déclare pas redistribuables et ne les ajoute pas à un bundle de ressources.
+sans exécuter leurs scripts sur le poste du joueur. Le moteur reçoit ses entrées
+de lecture par son appelant : la CLI accepte des fichiers explicites, tandis que
+[le parcours de l’application](game-data-local.md) fournit ses ressources
+d’amorçage intégrées. Les données extraites du client restent locales.
 
 ## Validation
 

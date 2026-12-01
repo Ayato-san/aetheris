@@ -308,7 +308,7 @@ fn export_inner(
         {
             return Err(invalid("unsupported catalogue database").into());
         }
-        integrity(db)?;
+        integrity(db, control, true)?;
     }
     let steam = discovery::steam_manifest(manifest)?;
     let build = steam.build_id.parse::<u64>()?;
@@ -504,7 +504,7 @@ fn export_inner(
     let item_probe = temporary.0.join("Item.json");
     fs::write(&item_probe, serde_json::to_vec(&batch["Item"])?)?;
     let staged = temporary.0.join("data.sqlite");
-    control.emit(super::reader::Phase::Normalize, 0, 9, Some("items"))?;
+    control.emit(super::reader::Phase::Normalize, 0, 17, Some("items"))?;
     items::export_localized(
         &item_probe,
         english_path,
@@ -544,7 +544,7 @@ fn export_inner(
         )?;
     }
     control.check()?;
-    control.emit(super::reader::Phase::Normalize, 1, 9, Some("skills"))?;
+    control.emit(super::reader::Phase::Normalize, 1, 17, Some("skills"))?;
     super::skill_database::write(&tx, &batch, &en, &localized, current)?;
     let mut summary = Summary {
         output: output.to_owned(),
@@ -663,7 +663,7 @@ fn export_inner(
     control.emit(
         super::reader::Phase::Normalize,
         2,
-        9,
+        17,
         Some("item and effect relations"),
     )?;
     projection::write(&tx, &batch, &en, &localized, image_directory)?;
@@ -673,29 +673,24 @@ fn export_inner(
     control.emit(
         super::reader::Phase::Normalize,
         3,
-        9,
+        17,
         Some("crafting_quests"),
     )?;
     crafting_quests::write(&tx, &batch, &en, &localized, current)?;
     control.check()?;
-    control.emit(super::reader::Phase::Normalize, 4, 9, Some("achievements"))?;
+    control.emit(super::reader::Phase::Normalize, 4, 17, Some("achievements"))?;
     achievements::write(&tx, &batch, &en, &localized, current, image_directory)?;
     control.check()?;
-    control.emit(super::reader::Phase::Normalize, 5, 9, Some("companions"))?;
+    control.emit(super::reader::Phase::Normalize, 5, 17, Some("companions"))?;
     companions::write(&tx, &batch, &en, &localized, current, image_directory)?;
     control.check()?;
-    control.emit(super::reader::Phase::Normalize, 6, 9, Some("daevanion"))?;
+    control.emit(super::reader::Phase::Normalize, 6, 17, Some("daevanion"))?;
     daevanion::write(&tx, &batch, &en, &localized, current, image_directory)?;
     control.check()?;
-    control.emit(super::reader::Phase::Normalize, 7, 9, Some("world"))?;
+    control.emit(super::reader::Phase::Normalize, 7, 17, Some("world"))?;
     world::write(&tx, &batch, &en, &localized, current, image_directory)?;
     pipeline::retain_stat_labels(&tx, previous.as_ref(), locale)?;
-    control.emit(
-        super::reader::Phase::Normalize,
-        8,
-        9,
-        Some("changes and coverage"),
-    )?;
+    control.emit(super::reader::Phase::Normalize, 8, 17, Some("changes"))?;
     changes::record(
         &tx,
         previous.as_ref(),
@@ -707,13 +702,16 @@ fn export_inner(
         &en,
         &localized,
     )?;
+    control.emit(super::reader::Phase::Normalize, 9, 17, Some("coverage"))?;
     pipeline::coverage_report(&tx, validated, &batch)?;
-    control.check()?;
+    control.emit(super::reader::Phase::Normalize, 10, 17, Some("commit"))?;
     tx.pragma_update(None, "user_version", 18)?;
     tx.commit()?;
     db.execute_batch("PRAGMA foreign_keys=ON")?;
+    control.emit(super::reader::Phase::Normalize, 11, 17, Some("compact"))?;
     db.execute_batch("VACUUM")?;
-    integrity(&db)?;
+    integrity(&db, control, false)?;
+    control.emit(super::reader::Phase::Normalize, 14, 17, Some("summary"))?;
     summary.items =
         db.query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0))? as usize;
     summary.skills =
@@ -782,7 +780,19 @@ fn export_inner(
     if super::map_resources::paths(data_directory)? != map_files {
         return Err(invalid("map resource inventory changed during export").into());
     }
-    for (path, expected) in inputs {
+    let input_count = inputs.len();
+    for (index, (path, expected)) in inputs.into_iter().enumerate() {
+        control.emit(
+            super::reader::Phase::Normalize,
+            15,
+            17,
+            Some(&format!(
+                "Vérification des sources : {}/{} · {}",
+                index + 1,
+                input_count,
+                path.display()
+            )),
+        )?;
         if hash(&read(&path)?) != expected {
             return Err(invalid(format!("catalogue source changed: {}", path.display())).into());
         }
@@ -790,19 +800,55 @@ fn export_inner(
     if original.is_none() && output.exists() {
         return Err(invalid("catalogue appeared during export").into());
     }
-    control.emit(super::reader::Phase::Normalize, 9, 9, None)?;
+    control.emit(
+        super::reader::Phase::Normalize,
+        16,
+        17,
+        Some("catalogue publication"),
+    )?;
     crate::engine_ini::storage::atomic_replace(
         output,
         &read_database(&staged)?,
         original.as_deref(),
     )?;
+    control.emit(
+        super::reader::Phase::Normalize,
+        17,
+        17,
+        Some("catalogue ready"),
+    )?;
     Ok(summary)
 }
-fn integrity(db: &Connection) -> Result<()> {
-    if db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok"
-        || db.prepare("PRAGMA foreign_key_check")?.exists([])?
-    {
+fn integrity(
+    db: &Connection,
+    control: &mut super::reader::Control<'_>,
+    previous: bool,
+) -> Result<()> {
+    control.emit(
+        super::reader::Phase::Normalize,
+        if previous { 0 } else { 12 },
+        17,
+        Some(if previous {
+            "previous catalogue integrity"
+        } else {
+            "catalogue integrity"
+        }),
+    )?;
+    if db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok" {
         return Err(invalid("invalid target catalogue integrity").into());
+    }
+    control.emit(
+        super::reader::Phase::Normalize,
+        if previous { 0 } else { 13 },
+        17,
+        Some(if previous {
+            "previous catalogue foreign keys"
+        } else {
+            "catalogue foreign keys"
+        }),
+    )?;
+    if db.prepare("PRAGMA foreign_key_check")?.exists([])? {
+        return Err(invalid("invalid target catalogue foreign keys").into());
     }
     Ok(())
 }

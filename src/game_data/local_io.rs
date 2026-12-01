@@ -17,8 +17,8 @@ use std::{
 pub(super) struct Profile {
     format: u32,
     pub client: Option<ClientIdentity>,
-    archive_key_file: PathBuf,
-    manifest_material_file: PathBuf,
+    archive_key_file: Option<PathBuf>,
+    manifest_material_file: Option<PathBuf>,
     steam_manifest: Option<PathBuf>,
     schema_set: Option<PathBuf>,
     mapping: Option<PathBuf>,
@@ -40,32 +40,69 @@ fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 fn profile(path: &Path) -> Result<Profile> {
-    let mut profile: Profile = serde_json::from_slice(&read(path, 65536)?)?;
-    if profile.format != 1 || profile.locale.is_empty() || profile.locale.contains(['/', '\\']) {
+    let bytes = read(path, 65536)?;
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("acf"))
+        || bytes.starts_with(b"\"AppState\"")
+    {
+        return Err("Ce fichier est un manifeste Steam (.acf), pas un profil de lecture Aetheris. Le manifeste sert à identifier le build ; importez ici un profil JSON avec archive_key_file et manifest_material_file.".into());
+    }
+    let mut profile: Profile = serde_json::from_slice(&bytes).map_err(|_| "Profil de lecture invalide : sélectionnez un fichier JSON Aetheris contenant format: 1, archive_key_file et manifest_material_file. Le manifeste Steam ne convient pas à ce sélecteur.")?;
+    if profile.archive_key_file.is_none()
+        || profile.manifest_material_file.is_none()
+        || profile.format != 1
+        || profile.locale.is_empty()
+        || profile.locale.contains(['/', '\\'])
+    {
         return Err("Unsupported local reading profile".into());
     }
     let parent = path.canonicalize()?.parent().unwrap().to_owned();
     for path in [
         &mut profile.archive_key_file,
         &mut profile.manifest_material_file,
+        &mut profile.steam_manifest,
+        &mut profile.schema_set,
+        &mut profile.mapping,
+        &mut profile.images,
     ]
     .into_iter()
-    .chain(
-        [
-            &mut profile.steam_manifest,
-            &mut profile.schema_set,
-            &mut profile.mapping,
-            &mut profile.images,
-        ]
-        .into_iter()
-        .filter_map(Option::as_mut),
-    ) {
+    .filter_map(Option::as_mut)
+    {
         if path.is_relative() {
             *path = parent.join(&*path);
         }
     }
     Ok(profile)
 }
+fn inputs(i: &Installation) -> Result<Profile> {
+    if let Some(path) = &i.profile
+        && let Ok(mut profile) = profile(path)
+    {
+        if i.manifest.is_some() {
+            profile.steam_manifest = i.manifest.clone();
+        }
+        return Ok(profile);
+    }
+    Ok(Profile {
+        format: 1,
+        client: None,
+        archive_key_file: None,
+        manifest_material_file: None,
+        steam_manifest: i.manifest.clone(),
+        schema_set: None,
+        mapping: None,
+        locale: locale(),
+        images: None,
+    })
+}
+
+/// Validate a selection on the worker before replacing a working profile.
+pub(super) fn validate_profile(path: &Path) -> Result<PathBuf> {
+    profile(path)?;
+    Ok(path.canonicalize()?)
+}
+
 pub(super) fn resource_store(store: &Path, client: &ClientIdentity) -> PathBuf {
     store.join("resources").join(hex::encode(Sha256::digest(
         serde_json::to_vec(client).unwrap(),
@@ -76,17 +113,29 @@ pub(super) fn paks(root: &Path) -> Result<PathBuf> {
         .iter()
         .map(|s| root.join(s))
         .find(|p| p.is_dir())
-        .ok_or_else(|| "No supported archive directory in selected installation".into())
+        .ok_or_else(|| "Le dossier sélectionné ne contient pas les archives du jeu. Choisissez le dossier contenant Aion2\\Content\\Paks ou Content\\Paks.".into())
 }
+pub(super) fn installation_root(path: &Path) -> Result<PathBuf> {
+    let path = path.canonicalize()?;
+    let candidates = path
+        .ancestors()
+        .take(4)
+        .filter(|p| p.is_dir())
+        .collect::<Vec<_>>();
+    candidates.iter().find(|p|p.join("Aion2/Content/Paks").is_dir() || p.join("AION2/Content/Paks").is_dir())
+        .or_else(||candidates.iter().find(|p|p.join("Content/Paks").is_dir()))
+        .map(|p|p.to_path_buf()).ok_or_else(||"Le dossier choisi ne contient pas les archives AION2. Dans Steam, utilisez Propriétés → Fichiers installés → Parcourir, puis choisissez le dossier du jeu.".into())
+}
+
 fn manifest(root: &Path, profile: Option<&Profile>) -> Result<PathBuf> {
     if let Some(path) = profile.and_then(|p| p.steam_manifest.clone()) {
         return Ok(path);
     }
     discovery::steam_metadata(root)?.into_iter().find(|m|m.kind=="steam_appmanifest" && m.path.ends_with("appmanifest_3393110.acf"))
-        .map(|m|root.join(m.path)).ok_or_else(||"Selected installation has no identified Steam manifest; choose an explicit reading profile".into())
+        .map(|m|root.join(m.path)).ok_or_else(||"Manifeste Steam introuvable pour ce dossier. Cliquez sur « Choisir le manifeste Steam (.acf)… » et sélectionnez appmanifest_3393110.acf dans le dossier steamapps de la bibliothèque d’origine.".into())
 }
 pub(super) fn identity(i: &Installation) -> Option<ClientIdentity> {
-    let profile = i.profile.as_deref().and_then(|p| profile(p).ok());
+    let profile = inputs(i).ok();
     let manifest = manifest(&i.root, profile.as_ref()).ok()?;
     let steam = discovery::steam_manifest(&manifest).ok()?;
     if steam.app_id != "3393110" {
@@ -101,6 +150,16 @@ pub(super) fn identity(i: &Installation) -> Option<ClientIdentity> {
 /// A cheap change detector, never substituted for the full before/after inventory
 /// of an accepted extraction. Symlinks and metadata errors fail explicitly.
 pub(super) fn stamp(root: &Path, profile_path: Option<&Path>) -> Result<String> {
+    stamp_with_manifest(root, profile_path, None)
+}
+pub(super) fn stamp_installation(i: &Installation) -> Result<String> {
+    stamp_with_manifest(&i.root, i.profile.as_deref(), i.manifest.as_deref())
+}
+fn stamp_with_manifest(
+    root: &Path,
+    profile_path: Option<&Path>,
+    manifest: Option<&Path>,
+) -> Result<String> {
     fn visit(root: &Path, path: &Path, out: &mut Vec<(String, u64, u128)>) -> Result<()> {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
@@ -137,16 +196,24 @@ pub(super) fn stamp(root: &Path, profile_path: Option<&Path>) -> Result<String> 
     }
     let metadata = discovery::steam_metadata(root)?;
     let mut profile_inputs = vec![];
+    if let Some(path) = manifest {
+        profile_inputs.push((
+            path.to_path_buf(),
+            hex::encode(Sha256::digest(read(path, 4 * 1024 * 1024)?)),
+        ));
+    }
     if let Some(path) = profile_path {
         // Only hashes are retained; material values are never serialized.
         profile_inputs.push((
             path.to_path_buf(),
-            hex::encode(Sha256::digest(read(path, 65536)?)),
+            read(path, 65536)
+                .map(|b| hex::encode(Sha256::digest(b)))
+                .unwrap_or_else(|_| "unavailable".into()),
         ));
         if let Ok(profile) = profile(path) {
             for path in [
-                Some(profile.archive_key_file),
-                Some(profile.manifest_material_file),
+                profile.archive_key_file,
+                profile.manifest_material_file,
                 profile.steam_manifest,
             ]
             .into_iter()
@@ -177,7 +244,11 @@ pub(super) fn discover(prefs: &Preferences) -> Result<Vec<(PathBuf, String)>> {
             .installations
             .get(&key(&root))
             .and_then(|i| i.profile.as_deref());
-        match stamp(&root, profile) {
+        let manifest = prefs
+            .installations
+            .get(&key(&root))
+            .and_then(|i| i.manifest.as_deref());
+        match stamp_with_manifest(&root, profile, manifest) {
             Ok(stamp) => found.push((root, stamp)),
             Err(_) if prefs.installations.contains_key(&key(&root)) => {
                 found.push((root, "unavailable".into()))
@@ -250,13 +321,16 @@ fn schemas(
             return Ok((schema, mapping, set));
         }
     }
+    if let Some(pair) = builtin::schemas(store, client)? {
+        return Ok(pair);
+    }
     Err("No declared schema/mapping pair for selected client".into())
 }
 pub(super) fn cached(store: &Path, cache: &Catalogue, control: &mut Control<'_>) -> Result<()> {
-    if !cache
-        .path
-        .canonicalize()?
-        .starts_with(store.canonicalize()?)
+    let path = cache.path.canonicalize()?;
+    let shared = super::shared_path(store);
+    if !path.starts_with(store.canonicalize()?)
+        && shared.canonicalize().ok().as_ref() != Some(&path)
     {
         return Err("Catalogue cache resolves outside application storage".into());
     }
@@ -270,6 +344,13 @@ pub(super) fn cached(store: &Path, cache: &Catalogue, control: &mut Control<'_>)
     }
     Ok(())
 }
+// Installation ownership lives in preferences, not in the directory tree. Keep
+// this parent short: SQLite also creates staging databases and journal files
+// below it, and its Windows VFS can encounter MAX_PATH before Rust's file APIs.
+pub(super) fn catalogue_path(store: &Path, run: &str) -> PathBuf {
+    store.join("catalogues").join(format!("{run}.sqlite"))
+}
+
 pub(super) fn catalogue_identity(path: &Path) -> Result<ClientIdentity> {
     let db =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -281,7 +362,7 @@ pub(super) fn catalogue_identity(path: &Path) -> Result<ClientIdentity> {
     }
     Ok(db.query_row("SELECT v.steam_build,m.region FROM catalogue_manifest m JOIN client_version v ON v.id=m.build_id WHERE m.id=1 AND m.region_state='verified'",[],|r|Ok(ClientIdentity{version:r.get(0)?,region:r.get(1)?}))?)
 }
-fn hash(path: &Path, control: &mut Control<'_>) -> Result<String> {
+pub(super) fn hash(path: &Path, control: &mut Control<'_>) -> Result<String> {
     let mut file = fs::File::open(path)?;
     let mut sha = Sha256::new();
     let mut buffer = vec![0; 256 * 1024];
@@ -328,10 +409,10 @@ pub(super) fn copy(source: &Path, destination: &Path, control: &mut Control<'_>)
 }
 pub(super) fn mirror(store: &Path, cache: &Catalogue, control: &mut Control<'_>) -> Result<()> {
     cached(store, cache, control)?;
-    let destination = store
-        .parent()
-        .ok_or("Missing application directory")?
-        .join("data.sqlite");
+    let destination = super::shared_path(store);
+    if destination.canonicalize().ok() == Some(cache.path.canonicalize()?) {
+        return Ok(());
+    }
     let temporary = store
         .parent()
         .unwrap()
@@ -348,6 +429,13 @@ pub(super) fn mirror(store: &Path, cache: &Catalogue, control: &mut Control<'_>)
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+/// Only called after the canonical database and lifecycle metadata are published.
+pub(super) fn clear_working_directory(store: &Path) -> Result<()> {
+    // data.sqlite and manager state live beside this disposable workspace.
+    fs::remove_dir_all(store)?;
+    fs::create_dir_all(store)?;
+    Ok(())
 }
 pub(super) fn random() -> Result<String> {
     let mut bytes = [0; 16];
@@ -383,13 +471,7 @@ pub(super) fn build(
     let _ = fs::create_dir_all(report.parent().unwrap());
     let _=crate::engine_ini::storage::atomic_replace(&report,&serde_json::to_vec_pretty(&serde_json::json!({"format":1,"installation":i.id,"root":i.root,"stamp":i.stamp,"state":"started","work_directory":work})).unwrap_or_default(),None);
     let result = (|| -> std::result::Result<Catalogue, Failure> {
-        let profile_path = i.profile.as_deref().ok_or_else(|| {
-            failure(
-                FailureKind::Profile,
-                "Choose a local reading profile before extraction",
-            )
-        })?;
-        let profile = profile(profile_path).map_err(|e| failure(FailureKind::Profile, e))?;
+        let profile = inputs(i).map_err(|e| failure(FailureKind::Profile, e))?;
         let manifest_path =
             manifest(&i.root, Some(&profile)).map_err(|e| failure(FailureKind::Identity, e))?;
         let steam = discovery::steam_manifest(&manifest_path)
@@ -409,12 +491,26 @@ pub(super) fn build(
         if let Some(c) = &client {
             schemas(store, &profile, c).map_err(|e| failure(FailureKind::Schema, e))?;
         }
-        let archive_key = game_data::archives::read_key(&profile.archive_key_file)
-            .map_err(|e| failure(FailureKind::Key, e))?;
-        let material = game_data::archives::read_key(&profile.manifest_material_file)
-            .map_err(|e| failure(FailureKind::Key, e))?;
-        let initial_stamp = stamp(&i.root, i.profile.as_deref())
-            .map_err(|e| failure(FailureKind::SourceChanged, e))?;
+        let (archive_key, material) =
+            match (&profile.archive_key_file, &profile.manifest_material_file) {
+                (Some(archive), Some(material)) => (
+                    game_data::archives::read_key(archive)
+                        .map_err(|e| failure(FailureKind::Key, e))?,
+                    game_data::archives::read_key(material)
+                        .map_err(|e| failure(FailureKind::Key, e))?,
+                ),
+                (None, None) => {
+                    builtin::keys(&steam.build_id).map_err(|e| failure(FailureKind::Key, e))?
+                }
+                _ => {
+                    return Err(failure(
+                        FailureKind::Profile,
+                        "Incomplete advanced reading profile",
+                    ));
+                }
+            };
+        let initial_stamp =
+            stamp_installation(i).map_err(|e| failure(FailureKind::SourceChanged, e))?;
         if initial_stamp != i.stamp {
             return Err(failure(
                 FailureKind::SourceChanged,
@@ -438,21 +534,7 @@ pub(super) fn build(
         if !work.join("decoded/decryption.json").is_file() {
             return Err(classify(FailureKind::Coverage, read.errors.join("; ")));
         }
-        // Only the non-secret distribution selector is interpreted here.
-        let config = work.join("raw/Aion2/Config/DefaultBuildConfig.ini");
-        let config = if config.exists() {
-            config
-        } else {
-            work.join("raw/AION2/Config/DefaultBuildConfig.ini")
-        };
-        let region =
-            distribution(&read_bytes(&config).map_err(|e| failure(FailureKind::Identity, e))?)
-                .ok_or_else(|| {
-                    failure(
-                        FailureKind::Identity,
-                        "Unknown client distribution selector",
-                    )
-                })?;
+        let region = client_distribution(&work).map_err(|e| failure(FailureKind::Identity, e))?;
         let verified = ClientIdentity {
             version: steam.build_id,
             region: region.into(),
@@ -466,31 +548,27 @@ pub(super) fn build(
             ));
         }
         client = Some(verified.clone());
-        let (schema, mapping, set) =
-            schemas(store, &profile, &verified).map_err(|e| failure(FailureKind::Schema, e))?;
-        let localization = |locale: &str| -> std::result::Result<String, Failure> {
-            let found: Vec<_> = set
-                .entries
-                .iter()
-                .filter(|(path, e)| {
-                    path.split('/').any(|p| p == locale) && matches!(e, Entry::Localization { .. })
-                })
-                .map(|(p, _)| p.clone())
-                .collect();
-            match found.as_slice() {
-                [path] => Ok(path.clone()),
-                _ => Err(failure(
-                    FailureKind::Schema,
-                    "Locale must have one explicit localization input",
-                )),
-            }
-        };
-        let output = store
-            .join("installations")
-            .join(&i.id)
-            .join("catalogues")
-            .join(run)
-            .join("data.sqlite");
+        let mut request = catalogue_request(
+            store,
+            profile,
+            &verified,
+            &work.join("decoded"),
+            &manifest_path,
+        )
+        .map_err(|e| failure(FailureKind::Schema, e))?;
+        if request.images.is_none() {
+            request.images = Some(
+                extract_images(
+                    &paks(&i.root).map_err(|e| failure(FailureKind::Container, e))?,
+                    &request.mapping,
+                    archive_key,
+                    &work,
+                    control,
+                )
+                .map_err(|e| classify(FailureKind::Coverage, e))?,
+            );
+        }
+        let output = catalogue_path(store, run);
         fs::create_dir_all(output.parent().unwrap())
             .map_err(|e| failure(FailureKind::Storage, e))?;
         if let Some(previous) = &i.catalogue {
@@ -498,17 +576,6 @@ pub(super) fn build(
             copy(&previous.path, &output, control)
                 .map_err(|e| classify(FailureKind::Storage, e))?;
         }
-        let request = pipeline::Request {
-            client: verified.clone(),
-            schema_set: schema,
-            mapping,
-            prepared: work.join("decoded"),
-            steam_manifest: manifest_path,
-            english: localization("en-US")?,
-            localized: localization(&profile.locale)?,
-            locale: profile.locale,
-            images: profile.images,
-        };
         let summary = pipeline::export(&request, &output, control)
             .map_err(|e| classify(FailureKind::Coverage, e))?;
         fs::write(
@@ -519,9 +586,7 @@ pub(super) fn build(
         let after = game_data::inventory_with_control(&i.root, control)
             .map_err(|e| classify(FailureKind::SourceChanged, e))?;
         if before != after
-            || stamp(&i.root, i.profile.as_deref())
-                .map_err(|e| failure(FailureKind::SourceChanged, e))?
-                != i.stamp
+            || stamp_installation(i).map_err(|e| failure(FailureKind::SourceChanged, e))? != i.stamp
         {
             return Err(failure(
                 FailureKind::SourceChanged,
@@ -564,6 +629,92 @@ pub(super) fn build(
         }),
     }
 }
+fn extract_images(
+    paks: &Path,
+    mapping: &Path,
+    key: [u8; 32],
+    work: &Path,
+    control: &mut Control<'_>,
+) -> Result<PathBuf> {
+    let images = work.join("images");
+    let icons = game_data::map_textures::icons::extract(paks, mapping, key, &images, control)?;
+    if icons["images"].as_u64().unwrap_or(0) == 0 {
+        return Err("No client images could be decoded; see the image extraction report".into());
+    }
+    let map_directory = work.join("map-images");
+    let maps =
+        game_data::map_textures::extract_with_control(paks, mapping, key, &map_directory, control)?;
+    if map_directory.join("WorldMaps").is_dir() {
+        fs::rename(map_directory.join("WorldMaps"), images.join("WorldMaps"))?;
+    }
+    fs::rename(
+        map_directory.join("world-maps.json"),
+        images.join("world-maps.json"),
+    )?;
+    fs::remove_dir(map_directory)?;
+    fs::write(
+        work.join("images.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({"icons":icons,"maps":maps}))?,
+    )?;
+    Ok(images)
+}
+
+fn catalogue_request(
+    store: &Path,
+    profile: Profile,
+    client: &ClientIdentity,
+    prepared: &Path,
+    manifest: &Path,
+) -> Result<pipeline::Request> {
+    let (schema, mapping, set) = schemas(store, &profile, client)?;
+    let anchors = set
+        .entries
+        .iter()
+        .filter(|(path, e)| {
+            path.ends_with("/Item.dat")
+                && matches!(e,Entry::Table {row_struct,..} if row_struct=="ItemTableItem")
+        })
+        .collect::<Vec<_>>();
+    let [(item, _)] = anchors.as_slice() else {
+        return Err("Le schéma doit identifier une seule table d’objets.".into());
+    };
+    let prefix = item.strip_suffix("/Item.dat").unwrap();
+    let localization = |locale: &str| -> Result<String> {
+        let path = format!("{prefix}/L10N/{locale}/L10NString.dat");
+        if !matches!(set.entries.get(&path), Some(Entry::Localization { .. })) {
+            return Err(format!(
+                "Les traductions des tables de jeu ne sont pas déclarées pour {locale}."
+            )
+            .into());
+        }
+        Ok(path)
+    };
+    Ok(pipeline::Request {
+        client: client.clone(),
+        schema_set: schema,
+        mapping,
+        prepared: prepared.to_path_buf(),
+        steam_manifest: manifest.to_path_buf(),
+        english: localization("en-US")?,
+        localized: localization(&profile.locale)?,
+        locale: profile.locale,
+        images: profile.images,
+    })
+}
+
+fn client_distribution(work: &Path) -> Result<&'static str> {
+    // Only the non-secret distribution selector is interpreted.
+    let config = [
+        "raw/Aion2/Config/DefaultBuildConfig.ini",
+        "raw/AION2/Config/DefaultBuildConfig.ini",
+    ]
+    .into_iter()
+    .map(|p| work.join(p))
+    .find(|p| p.is_file())
+    .ok_or("Métadonnées de distribution absentes du client lu.")?;
+    distribution(&read_bytes(&config)?).ok_or_else(|| "Distribution du client non reconnue.".into())
+}
+
 fn read_bytes(path: &Path) -> Result<Vec<u8>> {
     read(path, 4 * 1024 * 1024)
 }
@@ -583,6 +734,8 @@ fn classify(default: FailureKind, error: impl ToString) -> Failure {
     let lower = detail.to_ascii_lowercase();
     let kind = if lower.contains("cancel") {
         FailureKind::Cancelled
+    } else if lower.contains("unable to open database file") {
+        FailureKind::Storage
     } else if lower.contains("codec")
         || lower.contains("oodle")
         || lower.contains("compression method")
@@ -666,6 +819,51 @@ mod tests {
         }
     }
     #[test]
+    fn flat_catalogue_paths_allow_windows_sqlite_staging_and_publication() {
+        let f = Fixture::new();
+        let store = f.0.join("game-data");
+        let run = random().unwrap();
+        let output = catalogue_path(&store, &run);
+        let staging = output
+            .parent()
+            .unwrap()
+            .join(format!(".catalogue-{}", random().unwrap()));
+        fs::create_dir_all(&staging).unwrap();
+        // Exercise the SQLite file and rollback journal at the deepest point
+        // used by target_export -> items, under a real Windows temp directory.
+        let staged = staging.join(format!(".items-{}.sqlite3", random().unwrap()));
+        let mut candidate = cache(&staging);
+        fs::rename(&candidate.path, &staged).unwrap();
+        let db = rusqlite::Connection::open(&staged).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE; CREATE TABLE staging_check(value INTEGER); INSERT INTO staging_check VALUES(1); COMMIT;").unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+        drop(db);
+        fs::rename(&staged, &output).unwrap();
+        fs::remove_dir(&staging).unwrap();
+        candidate.path = output;
+        candidate.sha256 = hash(&candidate.path, &mut control!(&AtomicBool::new(false))).unwrap();
+        mirror(&store, &candidate, &mut control!(&AtomicBool::new(false))).unwrap();
+        assert_eq!(
+            catalogue_identity(&f.0.join("data.sqlite")).unwrap(),
+            candidate.client
+        );
+        assert_eq!(candidate.path.parent().unwrap(), store.join("catalogues"));
+    }
+
+    #[test]
+    fn sqlite_open_failures_are_storage_errors() {
+        let error = classify(
+            FailureKind::Coverage,
+            "unable to open database file: candidate.sqlite",
+        );
+        assert_eq!(error.kind, FailureKind::Storage);
+    }
+
+    #[test]
     fn cancelled_or_corrupt_publication_preserves_previous_shared_database() {
         let f = Fixture::new();
         let store = f.0.join("game-data");
@@ -703,7 +901,7 @@ mod tests {
         let p = profile(&p).unwrap();
         assert_eq!(
             p.archive_key_file,
-            f.0.canonicalize().unwrap().join("archive.hex")
+            Some(f.0.canonicalize().unwrap().join("archive.hex"))
         );
         assert_eq!(p.locale, "fr-FR");
         assert_eq!(
@@ -742,5 +940,152 @@ mod tests {
                 .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert_eq!(count, 1);
+    }
+    #[test]
+    fn choosing_the_paks_subdirectory_finds_the_installation_root() {
+        let f = Fixture::new();
+        let root = f.0.join("client");
+        let paks = root.join("Aion2/Content/Paks");
+        fs::create_dir_all(&paks).unwrap();
+        assert_eq!(
+            installation_root(&paks).unwrap(),
+            root.canonicalize().unwrap()
+        );
+        assert_eq!(
+            installation_root(&root).unwrap(),
+            root.canonicalize().unwrap()
+        );
+        assert!(installation_root(&f.0).is_err());
+    }
+    #[test]
+    fn automatic_request_selects_table_translations_among_three_locale_catalogues() {
+        let f = Fixture::new();
+        let profile = Profile {
+            format: 1,
+            client: None,
+            archive_key_file: None,
+            manifest_material_file: None,
+            steam_manifest: None,
+            schema_set: None,
+            mapping: None,
+            locale: locale(),
+            images: None,
+        };
+        let request = catalogue_request(
+            &f.0,
+            profile,
+            &ClientIdentity {
+                version: "26581260".into(),
+                region: "global".into(),
+            },
+            Path::new("prepared"),
+            Path::new("appmanifest_3393110.acf"),
+        )
+        .unwrap();
+        assert_eq!(
+            request.english,
+            "AION2/Content/Data/Table/L10N/en-US/L10NString.dat"
+        );
+        assert_eq!(
+            request.localized,
+            "AION2/Content/Data/Table/L10N/fr-FR/L10NString.dat"
+        );
+    }
+    #[test]
+    #[ignore = "requires AETHERIS_TEST_CLIENT and fresh AETHERIS_TEST_WORK for real automatic images"]
+    fn real_auto_images_extract_icons_sprites_maps_and_levels() {
+        let root = PathBuf::from(std::env::var_os("AETHERIS_TEST_CLIENT").unwrap());
+        let work = PathBuf::from(std::env::var_os("AETHERIS_TEST_WORK").unwrap());
+        fs::create_dir_all(&work).unwrap();
+        let material = include_bytes!("../../resources/game-data/steam-26581260.reader");
+        let cancel = AtomicBool::new(false);
+        let mut last = std::time::Instant::now();
+        let mut progress = |p: crate::game_data::reader::Progress| {
+            if last.elapsed().as_secs() >= 10 {
+                eprintln!(
+                    "{:?} {}/{} · {}",
+                    p.phase,
+                    p.completed,
+                    p.total,
+                    p.path.as_deref().unwrap_or("")
+                );
+                last = std::time::Instant::now();
+            }
+        };
+        let images = extract_images(
+            &paks(&root).unwrap(),
+            Path::new("resources/game-data/steam-26581260.usmap"),
+            material[..32].try_into().unwrap(),
+            &work,
+            &mut Control::new(&cancel, &mut progress),
+        )
+        .unwrap();
+        let summary: serde_json::Value =
+            serde_json::from_slice(&fs::read(work.join("images.json")).unwrap()).unwrap();
+        eprintln!("Automatic images: {summary}");
+        assert!(images.join("extraction.json").is_file());
+        assert!(images.join("ui-sprites.json").is_file());
+        assert!(images.join("world-maps.json").is_file());
+        assert!(summary["icons"]["sprites"].as_u64().unwrap() > 1000);
+        assert!(summary["maps"]["levels"].as_u64().unwrap() > 100);
+        assert!(summary["maps"]["textures"].as_u64().unwrap() > 1000);
+        assert_eq!(summary["maps"]["level_errors"], 0);
+        assert_eq!(summary["maps"]["texture_errors"], 0);
+    }
+
+    #[test]
+    #[ignore = "requires an already read client in AETHERIS_TEST_PREPARED, AETHERIS_TEST_MANIFEST and AETHERIS_TEST_STORE"]
+    fn real_prepared_client_normalizes_with_automatic_inputs() {
+        let store = PathBuf::from(std::env::var_os("AETHERIS_TEST_STORE").unwrap());
+        std::fs::create_dir_all(&store).unwrap();
+        let prepared = PathBuf::from(std::env::var_os("AETHERIS_TEST_PREPARED").unwrap());
+        let manifest = PathBuf::from(std::env::var_os("AETHERIS_TEST_MANIFEST").unwrap());
+        let steam = discovery::steam_manifest(&manifest).unwrap();
+        let client = ClientIdentity {
+            version: steam.build_id,
+            region: client_distribution(prepared.parent().unwrap())
+                .unwrap()
+                .into(),
+        };
+        let profile = Profile {
+            format: 1,
+            client: None,
+            archive_key_file: None,
+            manifest_material_file: None,
+            steam_manifest: None,
+            schema_set: None,
+            mapping: None,
+            locale: locale(),
+            images: None,
+        };
+        let request = catalogue_request(&store, profile, &client, &prepared, &manifest).unwrap();
+        let output = catalogue_path(&store, &random().unwrap());
+        let cancel = AtomicBool::new(false);
+        let mut last = std::time::Instant::now();
+        let mut progress = |p: crate::game_data::reader::Progress| {
+            if last.elapsed() > std::time::Duration::from_secs(15) {
+                eprintln!(
+                    "{:?} {}/{} · {}",
+                    p.phase,
+                    p.completed,
+                    p.total,
+                    p.path.as_deref().unwrap_or("")
+                );
+                last = std::time::Instant::now();
+            }
+        };
+        pipeline::export(&request, &output, &mut Control::new(&cancel, &mut progress)).unwrap();
+        let db = rusqlite::Connection::open(&output).unwrap();
+        let items: i64 = db
+            .query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))
+            .unwrap();
+        assert!(items > 0);
+        assert_eq!(catalogue_identity(&output).unwrap(), client);
+        assert_eq!(
+            db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+        eprintln!("Validated catalogue: {items} items; {}", output.display());
     }
 }

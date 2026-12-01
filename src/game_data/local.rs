@@ -8,6 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "local_builtin.rs"]
+mod builtin;
 #[path = "local_io.rs"]
 mod disk;
 #[path = "local_service.rs"]
@@ -118,6 +120,8 @@ struct Installation {
     root: PathBuf,
     stamp: String,
     profile: Option<PathBuf>,
+    #[serde(default)]
+    manifest: Option<PathBuf>,
     client: Option<ClientIdentity>,
     consent: Consent,
     consent_stamp: Option<String>,
@@ -185,7 +189,7 @@ pub struct InstallationView {
     pub root: PathBuf,
     pub client: Option<ClientIdentity>,
     pub consent: Consent,
-    pub configured: bool,
+    pub manifest: Option<PathBuf>,
     pub current: bool,
 }
 #[derive(Clone, Debug, Default)]
@@ -195,6 +199,7 @@ pub struct Snapshot {
     pub selected: Option<String>,
     pub active: Option<Catalogue>,
     pub progress: Option<Progress>,
+    pub progress_started_at: Option<std::time::Instant>,
     pub busy: bool,
     pub offer: bool,
     pub network_updates: bool,
@@ -207,9 +212,21 @@ pub struct Snapshot {
 fn key(path: &Path) -> String {
     hex::encode(Sha256::digest(path.to_string_lossy().as_bytes()))
 }
+fn metadata_path(store: &Path, name: &str) -> PathBuf {
+    store
+        .parent()
+        .expect("game-data has an application parent")
+        .join(format!("game-data-{name}"))
+}
+fn shared_path(store: &Path) -> PathBuf {
+    store
+        .parent()
+        .expect("game-data has an application parent")
+        .join("data.sqlite")
+}
 fn save(store: &Path, prefs: &Preferences) -> Result<()> {
     crate::engine_ini::storage::atomic_replace(
-        &store.join("preferences.json"),
+        &metadata_path(store, "preferences.json"),
         &serde_json::to_vec_pretty(prefs)?,
         None,
     )?;
@@ -217,8 +234,14 @@ fn save(store: &Path, prefs: &Preferences) -> Result<()> {
 }
 fn load(store: &Path) -> Result<Preferences> {
     use std::io::Read;
-    let path = store.join("preferences.json");
-    let file = match std::fs::File::open(path) {
+    let path = metadata_path(store, "preferences.json");
+    let file = match std::fs::File::open(path).or_else(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            std::fs::File::open(store.join("preferences.json"))
+        } else {
+            Err(e)
+        }
+    }) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Preferences::default()),
         Err(e) => return Err(e.into()),
@@ -244,13 +267,12 @@ fn load(store: &Path) -> Result<Preferences> {
     Ok(prefs)
 }
 
-/// Consumers get a coherent immutable catalogue and its stale-name indication.
-/// The shared data.sqlite is mirrored separately for future cross-feature joins.
+/// Consumers use the published data.sqlite and its stale-name indication.
 pub fn active() -> Result<Option<Catalogue>> {
     active_from(&directory()?)
 }
 fn active_from(store: &Path) -> Result<Option<Catalogue>> {
-    let path = store.join("active.json");
+    let path = metadata_path(store, "active.json");
     use std::io::Read;
     let mut bytes = Vec::new();
     match std::fs::File::open(path) {
@@ -267,10 +289,7 @@ fn active_from(store: &Path) -> Result<Option<Catalogue>> {
     if !active.path.is_file() {
         return Ok(None);
     }
-    if !active
-        .path
-        .canonicalize()?
-        .starts_with(store.canonicalize()?)
+    if active.path.canonicalize()? != shared_path(store).canonicalize()?
         || active.sha256.len() != 64
         || !active.sha256.bytes().all(|b| b.is_ascii_hexdigit())
     {
@@ -288,6 +307,7 @@ mod tests {
             root: "client".into(),
             stamp: "build-a".into(),
             profile: None,
+            manifest: None,
             client: None,
             consent: Consent::Offered,
             consent_stamp: None,
