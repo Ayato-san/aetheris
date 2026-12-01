@@ -103,6 +103,23 @@ impl Context<'_> {
                 5 => json!(mapped(&self.package.names, r)?),
                 7 => json!(f64::from_bits(r.u64()?)),
                 10 => json!(r.string()?),
+                15..=17 | 33 => {
+                    let package = mapped(&self.package.names, r)?;
+                    let object = mapped(&self.package.names, r)?;
+                    let subpath = r.string()?;
+                    if !subpath.is_empty() {
+                        return Err(invalid("soft object subpaths are unsupported"));
+                    }
+                    if package == "None" {
+                        Value::Null
+                    } else {
+                        json!(if object == "None" {
+                            package
+                        } else {
+                            format!("{package}.{object}")
+                        })
+                    }
+                }
                 18 | 21 => json!(r.u64()?),
                 20 | 22 => json!(r.u16()?),
                 _ => return Err(invalid(format!("unsupported cooked property type {tag}"))),
@@ -117,6 +134,19 @@ impl Context<'_> {
                     f64::from_bits(r.u64()?)
                 ]),
                 "Vector2D" => json!([f64::from_bits(r.u64()?), f64::from_bits(r.u64()?)]),
+                "Vector4" => json!([
+                    f64::from_bits(r.u64()?),
+                    f64::from_bits(r.u64()?),
+                    f64::from_bits(r.u64()?),
+                    f64::from_bits(r.u64()?)
+                ]),
+                "LinearColor" => json!([
+                    f32::from_bits(r.u32()?),
+                    f32::from_bits(r.u32()?),
+                    f32::from_bits(r.u32()?),
+                    f32::from_bits(r.u32()?)
+                ]),
+                "Color" => json!([r.u8()?, r.u8()?, r.u8()?, r.u8()?]),
                 "PerPlatformFloat" => {
                     if !r.flag()? {
                         return Err(invalid("uncooked per-platform float"));

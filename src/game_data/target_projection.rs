@@ -28,15 +28,27 @@ fn icon(db: &Connection, reference: &str, images: &ImageIndex) -> Result<i64> {
         [reference],
         |r| r.get(0),
     )?;
+    let lookup = reference.to_lowercase();
     let candidates = images
         .files
-        .get(reference)
-        .or_else(|| images.names.get(reference));
+        .get(&lookup)
+        .or_else(|| images.names.get(&lookup))
+        .or_else(|| {
+            (!images.declared.contains(&lookup))
+                .then(|| images.names.get(lookup.rsplit('/').next().unwrap()))
+                .flatten()
+        });
     let (data, mime, state) = match candidates.map(Vec::as_slice) {
-        Some([p]) => {
-            let data = read(p)?;
+        Some(paths) if !paths.is_empty() && paths.len() <= 16 => {
+            let data = read(&paths[0])?;
             if data.len() > 16 * 1024 * 1024 {
                 return Err(invalid("icon exceeds 16 MiB").into());
+            }
+            for path in &paths[1..] {
+                if fs::metadata(path)?.len() != data.len() as u64 || read(path)? != data {
+                    db.execute("INSERT INTO catalogue_icons VALUES(?1,?2,NULL,NULL,'ambiguous',NULL) ON CONFLICT(id) DO UPDATE SET image=NULL,mime_type=NULL,image_state='ambiguous',image_sha256=NULL", params![id, reference])?;
+                    return Ok(id);
+                }
             }
             let mime = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
                 "image/png"
@@ -53,7 +65,7 @@ fn icon(db: &Connection, reference: &str, images: &ImageIndex) -> Result<i64> {
         None => (
             None,
             None,
-            if images.ambiguous.contains(reference) {
+            if images.ambiguous.contains(&lookup) {
                 "ambiguous"
             } else if !images.searched {
                 "not_researched"
@@ -73,6 +85,7 @@ pub(super) struct ImageIndex {
     files: BTreeMap<String, Vec<PathBuf>>,
     names: BTreeMap<String, Vec<PathBuf>>,
     ambiguous: BTreeSet<String>,
+    declared: BTreeSet<String>,
     searched: bool,
 }
 
@@ -80,6 +93,7 @@ pub(super) fn image_index(root: Option<&Path>) -> Result<ImageIndex> {
     let mut index: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     let mut names: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     let mut ambiguous = BTreeSet::new();
+    let mut declared = BTreeSet::new();
     if let Some(root) = root {
         let report = root.join("extraction.json");
         if report.is_file() {
@@ -92,11 +106,14 @@ pub(super) fn image_index(root: Option<&Path>) -> Result<ImageIndex> {
                 .filter(|rows| rows.len() <= 100000)
                 .ok_or_else(|| invalid("invalid icon extraction report"))?;
             for row in results {
+                if let Some(reference) = row["reference"].as_str() {
+                    declared.insert(reference.to_lowercase());
+                }
                 if row["state"] == "ambiguous" {
                     let reference = row["reference"]
                         .as_str()
                         .ok_or_else(|| invalid("invalid ambiguous icon reference"))?;
-                    ambiguous.insert(reference.to_owned());
+                    ambiguous.insert(reference.to_lowercase());
                 }
             }
         }
@@ -129,11 +146,11 @@ pub(super) fn image_index(root: Option<&Path>) -> Result<ImageIndex> {
                     .with_extension("")
                     .to_string_lossy()
                     .replace('\\', "/");
-                index.entry(key.clone()).or_default().push(p.clone());
+                index.entry(key.to_lowercase()).or_default().push(p.clone());
                 if key.contains('/')
                     && let Some(name) = p.file_stem().and_then(|s| s.to_str())
                 {
-                    names.entry(name.into()).or_default().push(p);
+                    names.entry(name.to_lowercase()).or_default().push(p);
                 }
             }
         }
@@ -142,6 +159,7 @@ pub(super) fn image_index(root: Option<&Path>) -> Result<ImageIndex> {
         files: index,
         names,
         ambiguous,
+        declared,
         searched: root.is_some(),
     })
 }
@@ -892,6 +910,89 @@ fn rewards(
 mod image_tests {
     use super::*;
     #[test]
+    #[ignore = "requires AETHERIS_IMAGE_NATIVE and AETHERIS_IMAGE_REFERENCE"]
+    fn real_native_images_populate_catalogue_icons_sprites_and_backgrounds() {
+        let root = PathBuf::from(std::env::var_os("AETHERIS_IMAGE_NATIVE").unwrap());
+        let reference = PathBuf::from(std::env::var_os("AETHERIS_IMAGE_REFERENCE").unwrap());
+        let expected: Value =
+            serde_json::from_slice(&fs::read(reference.join("extraction.json")).unwrap()).unwrap();
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(root.join("ui-sprites.json")).unwrap()).unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("items.sql")).unwrap();
+        db.execute_batch(include_str!("catalogue.sql")).unwrap();
+        let images = image_index(Some(&root)).unwrap();
+        let mut missing = Vec::new();
+        let mut available = 0;
+        for row in expected["results"].as_array().unwrap() {
+            if row["state"] != "available" {
+                continue;
+            }
+            let reference = row["reference"].as_str().unwrap();
+            let id = icon(&db, reference, &images).unwrap();
+            let state: String = db
+                .query_row(
+                    "SELECT image_state FROM catalogue_icons WHERE id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            if state == "available" {
+                available += 1;
+            } else {
+                missing.push(reference.to_owned());
+            }
+        }
+        eprintln!(
+            "SQLite image import: {available} available, {} missing: {:?}",
+            missing.len(),
+            &missing[..missing.len().min(20)]
+        );
+        assert!(missing.is_empty());
+        ui_sprites(
+            &db,
+            Some(&root),
+            &images,
+            manifest["mapping_sha256"].as_str().unwrap(),
+        )
+        .unwrap();
+        for (i, source) in [
+            "Common", "Rare", "Legend", "Unique", "Epic", "Mythic", "Special",
+        ]
+        .iter()
+        .enumerate()
+        {
+            db.execute(
+                "INSERT INTO rarities VALUES(?1,?2,?3)",
+                params![(i + 1) as i64, source, format!("EItemGrade::{source}")],
+            )
+            .unwrap();
+        }
+        item_backgrounds(&db, &images).unwrap();
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM ui_sprites", [], |r| r.get(0))
+            .unwrap();
+        assert!(count > 1000);
+        let backgrounds: i64 = db.query_row("SELECT count(*) FROM item_backgrounds b JOIN catalogue_icons w ON w.id=b.wide_icon_id JOIN catalogue_icons s ON s.id=b.square_icon_id WHERE w.image_state='available' AND s.image_state='available'",[],|r|r.get(0)).unwrap();
+        assert_eq!(backgrounds, 7);
+        let mut inputs = BTreeMap::new();
+        assert!(
+            super::super::world_images::read_manifest(
+                Some(&root),
+                manifest["mapping_sha256"].as_str().unwrap(),
+                &mut inputs
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert!(inputs.len() > 100);
+        eprintln!(
+            "SQLite import verified: {available} icons, {count} sprites, {backgrounds} background pairs; {} validated map inputs",
+            inputs.len()
+        );
+    }
+
+    #[test]
     fn native_item_backgrounds_keep_source_grades_and_distinct_aspects() {
         let root = std::env::temp_dir().join(format!("item-backgrounds-{}", std::process::id()));
         let dir = root.join("UI/Resource/Texture/ETC");
@@ -954,6 +1055,16 @@ mod image_tests {
         db.execute_batch(include_str!("items.sql")).unwrap();
         db.execute_batch(include_str!("catalogue.sql")).unwrap();
         let images = image_index(Some(&root)).unwrap();
+        let lowercase = icon(&db, "ui/sprite/common/coin", &images).unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT image_state FROM catalogue_icons WHERE id=?1",
+                [lowercase],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "available"
+        );
         ui_sprites(&db, Some(&root), &images, "mapping").unwrap();
         let (aliases, sprites): (i64, i64) = db
             .query_row(
@@ -1005,10 +1116,15 @@ mod image_tests {
         fs::write(root.join("shared.png"), png).unwrap();
         fs::write(root.join("Item/shared.png"), png).unwrap();
         fs::write(root.join("Item/collision.png"), png).unwrap();
-        fs::write(root.join("Skill/collision.png"), png).unwrap();
+        fs::write(
+            root.join("Skill/collision.png"),
+            include_bytes!("../../resources/item-card/can-decompose.png"),
+        )
+        .unwrap();
+        fs::write(root.join("Skill/shared.png"), png).unwrap();
         fs::write(
             root.join("extraction.json"),
-            br#"{"results":[{"reference":"unresolved","state":"ambiguous"}]}"#,
+            br#"{"results":[{"reference":"unresolved","state":"ambiguous"},{"reference":"Missing/shared","state":"error"}]}"#,
         )
         .unwrap();
         let db = Connection::open_in_memory().unwrap();
@@ -1017,6 +1133,9 @@ mod image_tests {
         for (reference, expected) in [
             ("shared", "available"),
             ("Item/shared", "available"),
+            ("Other/shared", "available"),
+            ("Missing/shared", "not_found"),
+            ("Other/collision", "ambiguous"),
             ("collision", "ambiguous"),
             ("unresolved", "ambiguous"),
             ("missing", "not_found"),

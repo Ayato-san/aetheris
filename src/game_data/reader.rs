@@ -15,6 +15,7 @@ pub enum Phase {
     Publish,
     Mount,
     Extract,
+    Images,
     KeySearch,
     Decrypt,
     Decode,

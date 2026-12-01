@@ -3,3 +3,5 @@
 Cargo.lock text eol=lf
 resources/game-data/*.json text eol=lf
 resources/game-data/*.txt text eol=lf
+resources/game-data/*.reader binary
+resources/game-data/*.usmap binary
