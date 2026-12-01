@@ -33,3 +33,5 @@ pub struct CaptureBatch {
 pub trait CaptureSource: Send {
     fn poll(&mut self) -> Result<CaptureBatch>;
 }
+
+pub mod widgets;
