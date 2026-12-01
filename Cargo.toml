@@ -34,6 +34,7 @@ aes = { version = "0.8.4", features = ["zeroize"] }
 blake3 = "1"
 sha1 = "0.10.6"
 oozextract = "0.5.7"
+bcdec_rs = "=0.2.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Services", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_RemoteDesktop", "Win32_System_RestartManager", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_UI_Controls", "Win32_UI_Shell"] }
@@ -72,3 +73,18 @@ strip = true
 # debug executables embed compiled shaders and can run on another machine.
 [profile.dev.package.gpui_windows]
 debug-assertions = false
+
+# Local catalogue construction processes thousands of compressed images even in
+# developer builds. Keep the CPU codecs optimized to make that workflow usable.
+[profile.dev.package.image]
+opt-level = 2
+[profile.dev.package.png]
+opt-level = 2
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+[profile.dev.package.oozextract]
+opt-level = 2
+[profile.dev.package.bcdec_rs]
+opt-level = 2

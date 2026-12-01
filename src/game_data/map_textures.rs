@@ -1,5 +1,6 @@
 //! Native, bounded extraction of cooked PC world-map textures and explicit sector
 //! bindings. No external runtime or converter is launched on the player's PC.
+pub mod icons;
 mod package;
 mod pixels;
 mod properties;
@@ -326,10 +327,16 @@ impl Extractor<'_> {
                 return Err(invalid("compressed or unused mip payload is unsupported"));
             }
             let inline = b.flags & (1 << 6) != 0;
+            // Only the first mip is exported. Consume later inline payloads
+            // to validate the layout, but avoid reopening and decompressing
+            // the same external bulk chunk for every unused mip.
             let data = if inline {
-                r.take(b.size)?.to_vec()
+                let bytes = r.take(b.size)?;
+                first.is_none().then(|| bytes.to_vec())
+            } else if first.is_none() {
+                Some(self.provider.bulk(owner, b)?)
             } else {
-                self.provider.bulk(owner, b)?
+                None
             };
             let w = r.count(4096)?;
             let h = r.count(4096)?;
@@ -337,7 +344,7 @@ impl Extractor<'_> {
             if z != 1 {
                 return Err(invalid("non-2D mip"));
             }
-            if first.is_none() {
+            if let Some(data) = data {
                 first = Some((w, h, data));
             }
         }
@@ -426,13 +433,37 @@ impl Extractor<'_> {
 /// have been inspected. Per-asset failures stay explicit for catalogue coverage.
 /// The manifest matches the existing SQLite image importer.
 pub fn extract(paks: &Path, mapping: &Path, key_file: &Path, output: &Path) -> io::Result<Value> {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    extract_with_control(
+        paks,
+        mapping,
+        read_key(key_file)?,
+        output,
+        &mut super::reader::Control::new(&cancel, &mut |_| {}),
+    )
+}
+
+/// Application entry point: reuse the invocation's key and cancellation control.
+pub fn extract_with_control(
+    paks: &Path,
+    mapping: &Path,
+    key: [u8; 32],
+    output: &Path,
+    control: &mut super::reader::Control<'_>,
+) -> io::Result<Value> {
     let root = fs::canonicalize(paks)?;
     let mapping_bytes = input(mapping)?;
     let mapping = Mapping::parse(&mapping_bytes)?;
     if output.exists() {
         return Err(invalid("map output directory must not already exist"));
     }
-    let provider = Provider::open(&root, read_key(key_file)?)?;
+    control.emit(
+        super::reader::Phase::Images,
+        0,
+        0,
+        Some("Ouverture des archives de cartes"),
+    )?;
+    let provider = Provider::open(&root, key)?;
     let parent = fs::canonicalize(
         output
             .parent()
@@ -456,6 +487,16 @@ pub fn extract(paks: &Path, mapping: &Path, key_file: &Path, output: &Path) -> i
     let mut texture_errors = Vec::new();
     let mut packages = 0;
     let mut texture_packages = 0;
+    let total = provider
+        .files
+        .keys()
+        .filter(|path| {
+            path.starts_with("aion2/content/ui/map/")
+                && (path.ends_with(".umap")
+                    || path.starts_with("aion2/content/ui/map/worldmap/")
+                        && path.ends_with(".uasset"))
+        })
+        .count();
     for (path, &(s, i)) in &provider.files {
         let level = path.starts_with("aion2/content/ui/map/") && path.ends_with(".umap");
         let texture =
@@ -468,6 +509,12 @@ pub fn extract(paks: &Path, mapping: &Path, key_file: &Path, output: &Path) -> i
         } else {
             texture_packages += 1;
         }
+        control.emit(
+            super::reader::Phase::Images,
+            packages + texture_packages,
+            total,
+            Some(&format!("Cartes · {path}")),
+        )?;
         if packages > 4096 || texture_packages > 8192 {
             return Err(invalid("map inventory exceeds limits"));
         }

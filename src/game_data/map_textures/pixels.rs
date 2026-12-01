@@ -1,7 +1,7 @@
 use crate::game_data::binary::invalid;
 use std::io;
 
-/// Decode the three non-virtual PC formats present in this client's map assets.
+/// Decode the non-virtual PC formats used by the client's UI and map textures.
 /// RGBA remains unpremultiplied, including BC1's transparent fourth colour.
 pub(super) fn decode(
     format: &str,
@@ -11,6 +11,21 @@ pub(super) fn decode(
 ) -> io::Result<Vec<u8>> {
     if width == 0 || height == 0 || width > 4096 || height > 4096 {
         return Err(invalid("map dimensions exceed limits"));
+    }
+    if matches!(format, "PF_BC4" | "PF_BC5" | "PF_BC7") {
+        return decode_bc(format, width, height, data);
+    }
+    if format == "PF_G8" {
+        if data.len() != width * height {
+            return Err(invalid("invalid gray payload length"));
+        }
+        return Ok(data.iter().flat_map(|&v| [v, v, v, 255]).collect());
+    }
+    if format == "PF_R8G8B8A8" {
+        if data.len() != width * height * 4 {
+            return Err(invalid("invalid RGBA payload length"));
+        }
+        return Ok(data.to_vec());
     }
     if format == "PF_B8G8R8A8" {
         if data.len() != width * height * 4 {
@@ -24,7 +39,7 @@ pub(super) fn decode(
     }
     let stride = match format {
         "PF_DXT1" => 8,
-        "PF_DXT5" => 16,
+        "PF_DXT3" | "PF_DXT5" => 16,
         _ => return Err(invalid(format!("unsupported map pixel format {format}"))),
     };
     let blocks_x = width.div_ceil(4);
@@ -64,7 +79,7 @@ pub(super) fn decode(
         }
         let mut alpha = [255u8; 8];
         let mut alpha_indices = 0u64;
-        if stride == 16 {
+        if format == "PF_DXT5" {
             alpha[0] = block[0];
             alpha[1] = block[1];
             if alpha[0] > alpha[1] {
@@ -94,8 +109,10 @@ pub(super) fn decode(
                 continue;
             }
             let mut rgba = colors[((indices >> (pixel * 2)) & 3) as usize];
-            if stride == 16 {
+            if format == "PF_DXT5" {
                 rgba[3] = alpha[((alpha_indices >> (pixel * 3)) & 7) as usize];
+            } else if format == "PF_DXT3" {
+                rgba[3] = ((block[pixel / 2] >> (pixel % 2 * 4)) & 15) * 17;
             }
             output[(y * width + x) * 4..(y * width + x + 1) * 4].copy_from_slice(&rgba);
         }
@@ -103,9 +120,81 @@ pub(super) fn decode(
     Ok(output)
 }
 
+fn decode_bc(format: &str, width: usize, height: usize, data: &[u8]) -> io::Result<Vec<u8>> {
+    let stride = if format == "PF_BC4" { 8 } else { 16 };
+    let columns = width.div_ceil(4);
+    if data.len() != columns * height.div_ceil(4) * stride {
+        return Err(invalid("invalid compressed icon payload length"));
+    }
+    let mut result = vec![0; width * height * 4];
+    for (index, compressed) in data.chunks_exact(stride).enumerate() {
+        let mut block = [0; 64];
+        match format {
+            "PF_BC7" => bcdec_rs::bc7(compressed, &mut block, 16),
+            "PF_BC4" => {
+                let mut gray = [0; 16];
+                bcdec_rs::bc4(compressed, &mut gray, 4, false);
+                for (p, value) in block.as_chunks_mut::<4>().0.iter_mut().zip(gray) {
+                    p.copy_from_slice(&[value, value, value, 255]);
+                }
+            }
+            "PF_BC5" => {
+                let mut rg = [0; 32];
+                bcdec_rs::bc5(compressed, &mut rg, 8, false);
+                for (p, values) in block
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(rg.as_chunks::<2>().0)
+                {
+                    let x = i32::from(values[0]);
+                    let y = i32::from(values[1]);
+                    let z = 4 * (y * (255 - y) + x * (255 - x)) - 65025;
+                    let blue = if z <= 0 {
+                        128
+                    } else {
+                        let root = ((f64::from(z) * 16130.0 + 9999.0).sqrt()) as i32;
+                        (((root * 257) >> 16) + 128) as u8
+                    };
+                    p.copy_from_slice(&[values[0], values[1], blue, 255]);
+                }
+            }
+            _ => return Err(invalid("unsupported compressed icon format")),
+        }
+        for (i, pixel) in block.as_chunks::<4>().0.iter().enumerate() {
+            let x = index % columns * 4 + i % 4;
+            let y = index / columns * 4 + i / 4;
+            if x < width && y < height {
+                result[(y * width + x) * 4..(y * width + x + 1) * 4].copy_from_slice(pixel);
+            }
+        }
+    }
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bc7_blocks_are_bounded_and_bc4_is_grayscale() {
+        assert_eq!(decode("PF_BC7", 1, 1, &[0; 16]).unwrap(), [0; 4]);
+        assert!(decode("PF_BC7", 5, 1, &[0; 16]).is_err());
+        let block = [42, 42, 0, 0, 0, 0, 0, 0];
+        assert_eq!(decode("PF_BC4", 1, 1, &block).unwrap(), [42, 42, 42, 255]);
+    }
+    #[test]
+    fn icon_rgba_gray_and_explicit_bc2_alpha() {
+        assert_eq!(decode("PF_G8", 1, 1, &[42]).unwrap(), [42, 42, 42, 255]);
+        assert_eq!(
+            decode("PF_R8G8B8A8", 1, 1, &[1, 2, 3, 4]).unwrap(),
+            [1, 2, 3, 4]
+        );
+        let mut block = [0; 16];
+        block[0] = 0x8f;
+        block[8..10].copy_from_slice(&0xf800u16.to_le_bytes());
+        let pixels = decode("PF_DXT3", 2, 1, &block).unwrap();
+        assert_eq!(pixels, [255, 0, 0, 255, 255, 0, 0, 136]);
+    }
     #[test]
     fn bc1_transparency_and_clipped_blocks() {
         let block = [0, 0, 255, 255, 255, 255, 255, 255];

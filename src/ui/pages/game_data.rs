@@ -133,6 +133,7 @@ fn phase(p: Phase) -> &'static str {
         Phase::Publish => "Publication du catalogue",
         Phase::Mount => "Ouverture des archives",
         Phase::Extract => "Extraction",
+        Phase::Images => "Extraction des images",
         Phase::KeySearch => "Recherche du contexte AppVersion",
         Phase::Decrypt => "Lecture protégée",
         Phase::Decode => "Décodage",
