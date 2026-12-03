@@ -8,6 +8,10 @@
 
 ### Fixes
 
+- Lecteur des données du jeu : prise en charge des nouveaux préfixes LZ4 et
+  conteneurs de tables ATBK introduits en 2.0.14. L’activation d’un nouveau
+  build reste conditionnée à la validation de ses schémas.
+
 ## 0.1.0-beta.21 — 2026-11-14T16:06:53Z
 
 ### Add

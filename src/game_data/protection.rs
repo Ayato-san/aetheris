@@ -6,6 +6,8 @@ use aes::{
 };
 use std::{collections::BTreeMap, io};
 
+mod atbk;
+
 const MAX_PAYLOAD: usize = 256 * 1024 * 1024;
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -252,9 +254,20 @@ impl KeyRing {
             );
         }
         let header = xor_header(&bytes[4..12], &self.header_key(id, 2));
-        let length = size(&header, 0)?;
-        if i32_at(&header, 4)? != 3 || length == 0 || length != bytes.len() - 12 {
+        let first = i32_at(&header, 0)?;
+        let second = i32_at(&header, 4)?;
+        // 2.0.14 swaps the stream fields. Select by the exact payload length,
+        // including short streams where a length can itself equal a type ID.
+        let remaining = bytes.len() - 12;
+        let (kind, length) = if matches!(second, 3 | 4) && first as usize == remaining {
+            (second, first as usize)
+        } else if matches!(first, 3 | 4) && second as usize == remaining {
+            (first, second as usize)
+        } else {
             return Err(invalid("unsupported current table cipher or stream length"));
+        };
+        if length == 0 || length > MAX_PAYLOAD {
+            return Err(invalid("invalid current stream length"));
         }
         let mut nonce_input = key.to_vec();
         nonce_input.extend(b"nonc");
@@ -269,7 +282,11 @@ impl KeyRing {
             cipher.encrypt_block(&mut block);
             output.extend(chunk.iter().zip(block).map(|(a, b)| a ^ b));
         }
-        Ok(output)
+        if kind == 4 {
+            atbk::flatten(&output)
+        } else {
+            Ok(output)
+        }
     }
 
     pub fn current_localization(&self, bytes: &[u8], virtual_path: &str) -> io::Result<Vec<u8>> {
@@ -406,12 +423,17 @@ fn current_compressed(
         return Err(invalid("invalid current compressed lengths"));
     }
     let plaintext = ecb(bytes, key)?;
-    let output = lz4_flex::block::decompress(&plaintext[32..32 + packed], raw)
-        .map_err(|e| invalid(format!("invalid current LZ4 payload: {e}")))?;
-    if output.len() != raw {
-        return Err(invalid("current LZ4 output length mismatch"));
+    // These are the two observed layouts, not an unrestricted offset search.
+    // Both tables and localisation changed from 0x20 to 0x30 in 2.0.14.
+    let mut output = vec![0; raw];
+    for offset in [0x20usize, 0x30] {
+        if let Some(input) = plaintext.get(offset..offset + packed)
+            && lz4_flex::block::decompress_into(input, &mut output).ok() == Some(raw)
+        {
+            return Ok(output);
+        }
     }
-    Ok(output)
+    Err(invalid("invalid current LZ4 payload at supported offsets"))
 }
 
 fn compressed(bytes: &[u8], header: usize, lengths: usize, key: &[u8; 32]) -> io::Result<Vec<u8>> {

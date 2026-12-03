@@ -45,6 +45,30 @@ avec préfixe déchiffré de 32 octets ou flot AES avec nonce dérivé de la cl�
 Le nom « current » désigne cette variante de référence, sans détection
 automatique ni garantie sur les mises à jour du jeu.
 
+L’extension du 3 décembre 2026 prend en charge les deux préfixes LZ4 observés
+(`0x20` et `0x30`) pour les tables et localisations, avec décompression à la
+taille brute exacte. Les flux acceptent les ordres taille/type et type/taille
+uniquement si la taille correspond exactement au payload restant. Le type 4
+emploie le même compteur AES que le type 3, puis exige un conteneur ATBK v1
+à la position suivant l’en-tête de colonnes ; aucune recherche arbitraire de
+la signature n’est effectuée.
+
+ATBK est normalisé en en-tête de table, nombre de lignes et lignes successives.
+L’index LZ4 fournit le nombre de lignes et la taille compressée de chaque bloc,
+puis les tailles des lignes. Les bornes, sommes de lignes, couverture des blocs,
+varints et tailles brutes sont contrôlées avant publication du résultat. Une
+ligne peut dépasser les 64 Kio nominaux d’un bloc ; le plafond du payload reste
+de 256 Mio et les lignes/blocs sont limités à un million. La partie de recherche
+de l’index et les hashes de blocs ne sont pas interprétés ni authentifiés.
+
+Référence : [PR CUE4Parse #492](https://github.com/FabianFG/CUE4Parse/pull/492),
+commit `581646ab615005d75c490d20f297fd4f394d60f6`. Des fixtures synthétiques
+indépendantes vérifient ces formats et les rejets, avec une ligne de 70 Ko.
+Cela ne valide pas encore le client réel 2.0.14 / Steam `27056241` : le mapping,
+les schémas et les relations métier de ce build restent à vérifier. Le contrat
+embarqué conserve uniquement la compatibilité `26581260/global` ; sa révision
+de lecteur inclut désormais le module ATBK. Voir [l’analyse des versions](game-data-key-versions.md).
+
 `from_versioned_manifest` essaie le profil sans version, puis les versions
 numériques `major.minor.patch` (major et minor de 0 à 9, patch de 0 à 999).
 Il dérive le contexte BLAKE3 `AION2.TableKey.AppVersion` avec la version,

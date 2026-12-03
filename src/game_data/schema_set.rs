@@ -40,6 +40,7 @@ pub fn reader_revision() -> String {
         include_bytes!("binary.rs").as_slice(),
         include_bytes!("assets.rs").as_slice(),
         include_bytes!("protection.rs").as_slice(),
+        include_bytes!("protection/atbk.rs").as_slice(),
         include_bytes!("schema_set.rs").as_slice(),
     ] {
         hash.update((source.len() as u64).to_le_bytes());

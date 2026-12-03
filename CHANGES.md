@@ -81,6 +81,10 @@
 
 ### Fixes
 
+- Lecteur des données du jeu : prise en charge des nouveaux préfixes LZ4 et
+  conteneurs de tables ATBK introduits en 2.0.14. L’activation d’un nouveau
+  build reste conditionnée à la validation de ses schémas.
+
 - Capture Windows : demande d’un tampon de réception de 8 Mio par interface
   pour mieux absorber les rafales ; affichage de la taille réellement accordée.
 
