@@ -225,7 +225,7 @@ contient les métadonnées de schémas validées, sans lignes de tables.
 | #44 | Implémentée : validation des familles et tables requises, publication atomique, conservation, contrôle de source, progression, annulation, rapports, cache et purge ; interruption réelle du processus testée sous Linux et Windows. |
 | #45 | Recadrée le 3 décembre 2026 : future API centrale de contribution et de synchronisation des modifications entre clients. Aucun bundle préconstruit requis ; voir [le périmètre](game-data-resources.md). |
 | #46 | [Page de production et gestionnaire local](game-data-local.md) : consentement, report, progression, annulation, priorité, cache par installation et reprise conditionnelle sur schéma implémentés. Parcours graphique complet sur client réel restant à valider. |
-| #47 | Correspondances réseau/définitions, intégration du combat et parcours réel complet à valider. |
+| #47 | [Noms du catalogue dans les bilans de combat](game-data-47.md), replis et provenance ; parcours réel 2.0.14 et événements d’états à valider. |
 
 Références consultées : `LECTURE_FICHIERS_JEU.md` du workspace et copies locales
 de `Aion2_Client_Decoding` (commit

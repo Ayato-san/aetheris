@@ -1,4 +1,7 @@
 //! Immutable offline combat reports, independent of capture retention.
+pub mod catalogue;
+#[cfg(test)]
+mod catalogue_tests;
 mod decoder;
 pub mod storage;
 #[cfg(test)]
@@ -32,6 +35,8 @@ pub struct Entity {
     pub key: EntityKey,
     pub connection: String,
     pub name: Option<String>,
+    #[serde(default)]
+    pub catalogue_name: Option<catalogue::Name>,
     pub identity: Identity,
     pub npc_code: Option<u32>,
     pub owner_name: Option<String>,
@@ -67,6 +72,7 @@ pub struct Review {
 }
 #[derive(Clone, Debug)]
 pub struct CaptureAnalysis {
+    names: Option<catalogue::Names>,
     pub capture_name: String,
     pub fingerprint: String,
     pub entities: Vec<Entity>,
@@ -124,6 +130,8 @@ impl Totals {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SkillTotal {
     pub skill_ids: Vec<u32>,
+    #[serde(default)]
+    pub catalogue_skill_id: Option<u32>,
     pub label: String,
     pub name_provenance: String,
     pub totals: Totals,
@@ -145,6 +153,8 @@ pub struct RetainedDamage {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
+    #[serde(default)]
+    pub catalogue: Option<catalogue::Provenance>,
     pub decoder_version: String,
     pub capture_name: String,
     pub fingerprint: String,
@@ -201,6 +211,10 @@ pub fn analyze_session(store: &Store, id: i64) -> Result<CaptureAnalysis> {
 }
 
 impl CaptureAnalysis {
+    pub fn catalogue(&self) -> Option<&catalogue::Provenance> {
+        self.names.as_ref().map(|n| &n.provenance)
+    }
+
     /// Manual IDs resolve to one lifetime only; narrower windows disambiguate reuse.
     pub fn select(&self, target: u64, local: u64, start_ns: u64, end_ns: u64) -> Result<Selection> {
         if start_ns > end_ns || end_ns > self.duration_ns {
@@ -305,31 +319,52 @@ impl CaptureAnalysis {
                 participant.first_ns = participant.first_ns.min(event.time_ns);
                 participant.last_ns = participant.last_ns.max(event.time_ns);
                 participant.totals.add(event, source.key != key)?;
-                let (group, label) = decoder::skill_name(event.skill);
+                let (catalogue_group, resolved) = self
+                    .names
+                    .as_ref()
+                    .map(|n| n.skill(event.skill))
+                    .unwrap_or((event.skill, None));
+                let (reference_group, label) = decoder::skill_name(event.skill);
+                let group = if self.names.is_some() {
+                    catalogue_group
+                } else {
+                    reference_group
+                };
                 let index = participant.skills.iter().position(|s| {
                     s.skill_ids.contains(&event.skill)
-                        || (group != 0 && s.skill_ids.contains(&group))
+                        || (resolved.is_some() && s.catalogue_skill_id == Some(group))
+                        || (self.names.is_none() && group != 0 && s.skill_ids.contains(&group))
                 });
                 let index = index.unwrap_or_else(|| {
                     participant.skills.push(SkillTotal {
-                        skill_ids: if group == 17730001 {
+                        catalogue_skill_id: resolved.map(|_| group),
+                        skill_ids: if self.names.is_none() && group == 17730001 {
                             vec![17730001, 17730002]
                         } else {
                             vec![event.skill]
                         },
-                        label: label
-                            .map(str::to_string)
+                        label: resolved
+                            .map(|n| n.text.clone())
+                            .or_else(|| label.map(str::to_string))
                             .unwrap_or_else(|| format!("Compétence {}", event.skill)),
-                        name_provenance: if label.is_some() {
-                            "Rapprochement Questlog, combat Zikel (11 novembre 2026)"
-                        } else {
-                            "Identifiant réseau ; nom inconnu"
-                        }
-                        .into(),
+                        name_provenance: resolved.map(|n| n.provenance.clone()).unwrap_or_else(
+                            || {
+                                if label.is_some() {
+                                    "Rapprochement Questlog, combat Zikel (11 novembre 2026)"
+                                } else {
+                                    "Identifiant réseau ; nom inconnu"
+                                }
+                                .into()
+                            },
+                        ),
                         totals: Totals::default(),
                     });
                     participant.skills.len() - 1
                 });
+                if !participant.skills[index].skill_ids.contains(&event.skill) {
+                    participant.skills[index].skill_ids.push(event.skill);
+                    participant.skills[index].skill_ids.sort_unstable();
+                }
                 participant.skills[index]
                     .totals
                     .add(event, source.key != key)?;
@@ -352,6 +387,7 @@ impl CaptureAnalysis {
                 .sort_by_key(|s| std::cmp::Reverse(s.totals.damage));
         }
         Ok(Report {
+            catalogue: self.catalogue().cloned(),
             decoder_version: DECODER_VERSION.into(),
             capture_name: self.capture_name.clone(),
             fingerprint: self.fingerprint.clone(),

@@ -64,6 +64,7 @@ impl Registry {
             key,
             connection: self.scope.clone(),
             name: None,
+            catalogue_name: None,
             identity: Identity::Unknown,
             npc_code: None,
             owner_name: None,
@@ -97,7 +98,7 @@ impl Registry {
 }
 
 pub(super) fn decode(rows: &[AnalysisRow], origin: i128) -> CaptureAnalysis {
-    let mut result = CaptureAnalysis { capture_name: String::new(), fingerprint: String::new(), entities: Vec::new(), damage: Vec::new(), review: Vec::new(), duration_ns: 0, limitations: vec!["Interprétations et indicateurs expérimentaux validés sur Zikel uniquement ; validation sur capture réelle de groupe encore nécessaire. Les structures d’identité non reconnues restent non attribuées.".into()] };
+    let mut result = CaptureAnalysis { names: None, capture_name: String::new(), fingerprint: String::new(), entities: Vec::new(), damage: Vec::new(), review: Vec::new(), duration_ns: 0, limitations: vec!["Interprétations et indicateurs expérimentaux validés sur Zikel uniquement ; validation sur capture réelle de groupe encore nécessaire. Les structures d’identité non reconnues restent non attribuées.".into()] };
     let mut registry = Registry {
         entities: Vec::new(),
         scope: String::new(),
@@ -163,6 +164,7 @@ pub(super) fn decode(rows: &[AnalysisRow], origin: i128) -> CaptureAnalysis {
                             key: EntityKey { id, occurrence: 0 },
                             connection: String::new(),
                             name: (!name.is_empty()).then_some(name),
+                            catalogue_name: None,
                             identity: Identity::Player,
                             npc_code: None,
                             owner_name: None,
@@ -204,6 +206,7 @@ pub(super) fn decode(rows: &[AnalysisRow], origin: i128) -> CaptureAnalysis {
                             key: EntityKey { id, occurrence: 0 },
                             connection: String::new(),
                             name: None,
+                            catalogue_name: None,
                             identity: Identity::Npc,
                             npc_code: Some(npc_code),
                             owner_name,

@@ -4,6 +4,11 @@
 
 ### Add
 
+- Historique des combats : résolution des noms par le catalogue local avec
+  traductions, provenance et signalement des données potentiellement périmées.
+  Regroupement des variantes de charge et effets dépendants selon les liens
+  explicites du client.
+
 - Historique expérimental des combats dans **Enregistrement → Historique** :
   analyse d’une capture importée, choix de la cible et du joueur local, puis
   enregistrement d’un bilan consultable même après suppression de la capture.

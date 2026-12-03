@@ -141,7 +141,10 @@ impl CombatHistoryPage {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    combat::analyze_session(&Store::open(&captures::default_path()?)?, id)
+                    let mut analysis =
+                        combat::analyze_session(&Store::open(&captures::default_path()?)?, id)?;
+                    analysis.resolve_local_catalogue(None, "fr-FR");
+                    Ok::<_, Box<dyn std::error::Error + Send + Sync>>(analysis)
                 })
                 .await;
             this.update(cx, |page, cx| {
@@ -324,13 +327,17 @@ fn line(text: impl Into<gpui::SharedString>) -> Div {
     div().text_sm().child(text.into())
 }
 fn name(entity: &combat::Entity) -> String {
-    entity.name.clone().unwrap_or_else(|| {
-        format!(
-            "Identifiant {} (occurrence {})",
-            entity.key.id,
-            entity.key.occurrence + 1
-        )
-    })
+    entity
+        .name
+        .clone()
+        .or_else(|| entity.catalogue_name.as_ref().map(|n| n.text.clone()))
+        .unwrap_or_else(|| {
+            format!(
+                "Identifiant {} (occurrence {})",
+                entity.key.id,
+                entity.key.occurrence + 1
+            )
+        })
 }
 fn number(value: impl Into<u128>) -> String {
     let digits = value.into().to_string();
@@ -536,6 +543,9 @@ impl Render for CombatHistoryPage {
             );
         }
         if let Some(analysis) = &self.analysis {
+            if let Some(catalogue) = analysis.catalogue() {
+                view = view.child(line(catalogue.notice()).text_color(rgb(TEXT_MUTED)));
+            }
             view = view.child(line(format!(
                 "{} · {} événements fiables · {} éléments à examiner",
                 analysis.capture_name,
@@ -565,6 +575,10 @@ impl Render for CombatHistoryPage {
                         .text_color(rgb(TEXT_MUTED)),
                     );
                     let id = entity.key.id;
+                    if let Some(name) = &entity.catalogue_name {
+                        candidate = candidate
+                            .child(line(name.provenance.clone()).text_color(rgb(TEXT_MUTED)));
+                    }
                     let mut actions = div().flex().gap_2();
                     if analysis
                         .damage
@@ -623,6 +637,12 @@ impl Render for CombatHistoryPage {
             );
         }
         if let Some(report) = &self.preview {
+            if let Some(catalogue) = &report.catalogue {
+                view = view.child(line(catalogue.notice()).text_color(rgb(TEXT_MUTED)));
+            }
+            if let Some(name) = &report.target.catalogue_name {
+                view = view.child(line(name.provenance.clone()).text_color(rgb(TEXT_MUTED)));
+            }
             view = view
                 .child(
                     div()

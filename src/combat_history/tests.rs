@@ -19,7 +19,7 @@ fn row(time: u64, bytes: Vec<u8>) -> AnalysisRow {
         sections: Vec::new(),
     }
 }
-fn reference() -> CaptureAnalysis {
+pub(super) fn reference() -> CaptureAnalysis {
     let messages: Vec<(u64, String)> =
         serde_json::from_str(include_str!("../../tests/fixtures/zikel-messages.json")).unwrap();
     let rows: Vec<_> = messages
@@ -94,6 +94,7 @@ fn entity(id: u64, identity: Identity, name: Option<&str>, owner: Option<&str>) 
         connection: String::new(),
         identity,
         name: name.map(str::to_string),
+        catalogue_name: None,
         owner_name: owner.map(str::to_string),
         npc_code: None,
         start_ns: 0,
@@ -112,8 +113,9 @@ fn hit(source: u64, time_ns: u64, periodic: bool) -> Damage {
         evidence: vec![1, 2, 3],
     }
 }
-fn group() -> CaptureAnalysis {
+pub(super) fn group() -> CaptureAnalysis {
     CaptureAnalysis {
+        names: None,
         capture_name: "Controlled multiplayer".into(),
         fingerprint: "test".into(),
         entities: vec![

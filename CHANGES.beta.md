@@ -4,6 +4,11 @@
 
 ### Add
 
+- Historique des combats : noms des compétences et créatures issus du catalogue
+  local, avec traductions, provenance et indication des noms potentiellement
+  périmés. Les variantes de charge et effets dépendants sont regroupés selon
+  les liens explicites du client. Les bilans enregistrés restent autonomes.
+
 ### Modify
 
 ### Fixes
