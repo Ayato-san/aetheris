@@ -80,7 +80,6 @@ pub struct Failure {
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
     Local,
-    Supplied,
     Previous,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +99,6 @@ impl Catalogue {
             "{} · {} / {}{}",
             match self.origin {
                 Origin::Local => "Catalogue local",
-                Origin::Supplied => "Catalogue fourni",
                 Origin::Previous => "Catalogue précédent",
             },
             self.client.version,
@@ -126,7 +124,6 @@ struct Installation {
     consent: Consent,
     consent_stamp: Option<String>,
     catalogue: Option<Catalogue>,
-    supplied: Option<Catalogue>,
     failure: Option<Failure>,
     report: Option<PathBuf>,
     waiting_schema: bool,
@@ -163,12 +160,11 @@ impl Installation {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+// Ignore retired preferences; only the current local lifecycle is persisted.
 struct Preferences {
     format: u32,
     selected: Option<String>,
     installations: BTreeMap<String, Installation>,
-    network_updates: bool,
     dismissed: bool,
 }
 impl Default for Preferences {
@@ -177,7 +173,6 @@ impl Default for Preferences {
             format: 1,
             selected: None,
             installations: BTreeMap::new(),
-            network_updates: false,
             dismissed: false,
         }
     }
@@ -202,7 +197,6 @@ pub struct Snapshot {
     pub progress_started_at: Option<std::time::Instant>,
     pub busy: bool,
     pub offer: bool,
-    pub network_updates: bool,
     pub message: String,
     pub failure: Option<Failure>,
     pub report: Option<PathBuf>,
@@ -301,6 +295,29 @@ fn active_from(store: &Path) -> Result<Option<Catalogue>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retired_bundle_preferences_preserve_only_the_local_catalogue_decision() {
+        let mut i = installation();
+        i.id = key(&i.root);
+        i.decide(Consent::Deferred);
+        let id = i.id.clone();
+        let prefs = Preferences {
+            selected: Some(id.clone()),
+            installations: BTreeMap::from([(id.clone(), i)]),
+            ..Preferences::default()
+        };
+        let mut legacy = serde_json::to_value(prefs).unwrap();
+        legacy["network_updates"] = serde_json::json!(true);
+        legacy["installations"][&id]["supplied"] =
+            serde_json::json!({"path":"retired-catalogue.sqlite"});
+        let restored: Preferences = serde_json::from_value(legacy).unwrap();
+        assert_eq!(restored.installations[&id].consent, Consent::Deferred);
+        assert!(restored.installations[&id].catalogue.is_none());
+        let current = serde_json::to_value(restored).unwrap();
+        assert!(current.get("network_updates").is_none());
+        assert!(current["installations"][&id].get("supplied").is_none());
+    }
+
     fn installation() -> Installation {
         Installation {
             id: "a".into(),
@@ -312,7 +329,6 @@ mod tests {
             consent: Consent::Offered,
             consent_stamp: None,
             catalogue: None,
-            supplied: None,
             failure: None,
             report: None,
             waiting_schema: false,

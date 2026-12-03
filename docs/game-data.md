@@ -63,8 +63,7 @@ l’utilisateur ; les unités des statistiques restent à vérifier.
   manquante n’empêche pas l’activation.
 - Résolution des noms par langue choisie, anglais `en-US`, nom technique puis
   identifiant, avec statut du repli et du caractère périmé. Sélection du
-  catalogue local correspondant, puis fourni correspondant, puis dernier
-  catalogue disponible marqué périmé.
+  catalogue local correspondant ou du dernier catalogue disponible marqué périmé.
 - Construction temporaire avec annulation coopérative, transaction SQLite,
   vérification d’intégrité et activation atomique d’un pointeur. Les bases
   précédentes restent présentes. Un échec ne remplace pas le pointeur actif.
@@ -221,10 +220,10 @@ contient les métadonnées de schémas validées, sans lignes de tables.
 | --- | --- |
 | #40 | Implémentée : inventaire, bibliothèques Steam, métadonnées vérifiables, partitions et dossiers copiés. |
 | #41 | Parcours commun PAK/IoStore → déchiffrement disponible, avec progression et annulation ; 370 tables, 24 localisations et 161 WorldMap récupérés. NavSignature reste un échec explicite ; voir [contrat et validation](game-data-41.md). |
-| #42 | Jeu de schémas `26581260 / global` lié au mapping, lecteur et protection exacts : 353 tables et 24 localisations ; refus des identités non déclarées, contrôle des étapes et ressources signées. Voir [contrat et validation](game-data-schema.md#jeu-de-schémas-versionné--intégration-42). |
+| #42 | Jeu de schémas `26581260 / global` lié au mapping, lecteur et protection exacts : 353 tables et 24 localisations ; refus des identités non déclarées, contrôle des étapes et ressources de lecture embarquées. Voir [contrat et validation](game-data-schema.md#jeu-de-schémas-versionné--intégration-42). |
 | #43 | Parcours de normalisation lié au client et au contrat #42, projections des familles #77–83, provenance des champs prioritaires et métriques de couverture/références/traductions dans SQLite. Voir [contrat et vérification](game-data-43.md). |
 | #44 | Implémentée : validation des familles et tables requises, publication atomique, conservation, contrôle de source, progression, annulation, rapports, cache et purge ; interruption réelle du processus testée sous Linux et Windows. |
-| #45 | Préparation, signature, téléchargement HTTPS, repli hors ligne et vérification différée implémentés ; prise en charge du catalogue métier #43 et workflow de publication indépendant. Bundle initial réel préparé ; signature/publication initiales encore à exécuter. Voir [les ressources signées](game-data-resources.md). |
+| #45 | Recadrée le 3 décembre 2026 : future API centrale de contribution et de synchronisation des modifications entre clients. Aucun bundle préconstruit requis ; voir [le périmètre](game-data-resources.md). |
 | #46 | [Page de production et gestionnaire local](game-data-local.md) : consentement, report, progression, annulation, priorité, cache par installation et reprise conditionnelle sur schéma implémentés. Parcours graphique complet sur client réel restant à valider. |
 | #47 | Correspondances réseau/définitions, intégration du combat et parcours réel complet à valider. |
 
@@ -237,7 +236,7 @@ ou schéma de ces dépôts n’est distribué. Les dispositions binaires et une 
 externes, établir leurs conditions de redistribution et leur compatibilité.
 
 ```sh
-cargo test --locked --no-default-features --test game_data_inspect --test game_data_catalog --test game_data_schema --test game_data_usmap --test game_data_skills --test game_data_items --test game_data_protection --test game_data_archives --test game_data_resources
+cargo test --locked --no-default-features --test game_data_inspect --test game_data_catalog --test game_data_schema --test game_data_usmap --test game_data_skills --test game_data_items --test game_data_protection --test game_data_archives
 ```
 
 Les tests couvrent notamment les langues et replis, les sept familles, les

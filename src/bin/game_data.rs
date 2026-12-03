@@ -36,41 +36,7 @@ fn run() -> catalog::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let command = args.first().and_then(|a| a.to_str()).unwrap_or("");
     match (command, &args[usize::from(!args.is_empty())..]) {
-        ("reader-profile", []) => json(&game_data::resources::package::reader_profile()),
-        ("archive-resources", [directory, output]) => {
-            game_data::resources::package::archive(Path::new(directory),Path::new(output))?; Ok(())
-        }
-        ("stage-resources", [archive, hash, output]) => {
-            json(&game_data::resources::package::stage(Path::new(archive),hash.to_str().ok_or("Invalid archive hash")?,Path::new(output))?)
-        }
-        ("verify-resource-manifest", [directory]) => {
-            json(&game_data::resources::package::manifest(Path::new(directory),&aetheris::companion::manifest::public_key()?)?)
-        }
-        ("prepare-resources", [plan, output]) => {
-            let plan=game_data::resources::package::Plan::load(Path::new(plan))?;
-            json(&game_data::resources::package::prepare(&plan,Path::new(output))?)
-        }
-        ("sign-resources", [directory]) => {
-            let encoded=env::var("AETHERIS_SIGNING_KEY").map_err(|_| "AETHERIS_SIGNING_KEY missing")?;
-            let seed: [u8;32]=hex::decode(encoded.trim())?.try_into().map_err(|_| "Invalid Ed25519 signing key")?;
-            let key=ed25519_dalek::SigningKey::from_bytes(&seed);
-            if key.verifying_key()!=aetheris::companion::manifest::public_key()? {return Err("Signing key differs from compiled distribution key".into());}
-            json(&game_data::resources::package::sign(Path::new(directory),&key)?)
-        }
-        ("verify-resources", [directory]) => {
-            json(&game_data::resources::package::verify(Path::new(directory),&aetheris::companion::manifest::public_key()?)?)
-        }
-        ("update-resources", [channel,store,identity,options @ ..]) if options.len()<=1 => {
-            let mode=options.first().and_then(|s|s.to_str()).unwrap_or("");
-            if !["","offline","force"].contains(&mode) {return Err("Expected offline or force".into());}
-            let identity: game_data::ClientIdentity=serde_json::from_slice(&bounded_input(Path::new(identity))?)?;
-            let channel=channel.to_str().ok_or("Invalid resource channel")?;
-            let channel=if channel=="auto" {game_data::resources::updates::channel(&identity.region)?} else {channel.to_owned()};
-            let key=aetheris::companion::manifest::public_key()?;
-            let cancel=AtomicBool::new(false);
-            let mut progress=|p: game_data::reader::Progress| eprintln!("{:?}: {}/{} {}",p.phase,p.completed,p.total,p.path.as_deref().unwrap_or(""));
-            json(&game_data::resources::updates::refresh(Path::new(store),&identity,&key,&channel,mode=="offline",mode=="force",&mut game_data::reader::Control::new(&cancel,&mut progress))?)
-        }
+        ("reader-profile", []) => json(&game_data::reader_profile::current()),
         ("build-catalogue", [request, rest @ ..]) if rest.len() <= 1 => {
             let request = game_data::target_export::pipeline::Request::load(Path::new(request))?;
             let output = rest.first().map(|p| Path::new(p).to_owned()).map(Ok).unwrap_or_else(game_data::database_path)?;
@@ -201,22 +167,12 @@ fn run() -> catalog::Result<()> {
             json(&catalog::publish(&build, Path::new(source), store, &AtomicBool::new(false))?)
         }
         ("purge-cache", [store]) => { catalog::purge_cache(Path::new(store))?; Ok(()) }
-        ("install-resources", [bundle, store, identity]) => {
-            let identity=serde_json::from_slice(&fs::read(identity)?)?;
-            let key=aetheris::companion::manifest::public_key()?;
-            let bundle=game_data::resources::install(Path::new(bundle),Path::new(store),&identity,&key)?;
-            json(&bundle.manifest)
-        }
-        ("resource-status", [store]) => {
-            let key=aetheris::companion::manifest::public_key()?;
-            json(&game_data::resources::active(Path::new(store),&key)?.map(|b| b.manifest))
-        }
         ("status", [store]) => {
             match Catalog::active(Path::new(store))? {
                 Some(catalog) => json(&serde_json::json!({ "client": catalog.build.inventory.client, "fingerprint": catalog.build.inventory.fingerprint, "schema_set": catalog.build.schema_set, "tables": catalog.build.tables })),
                 None => json(&serde_json::json!({ "active": false })),
             }
         }
-        _ => Err("Usage: aetheris-game-data reader-profile\n       aetheris-game-data archive-resources <directory> <new-archive.zip>\n       aetheris-game-data stage-resources <archive.zip> <sha256> <fresh-directory>\n       aetheris-game-data verify-resource-manifest <directory>\n       aetheris-game-data prepare-resources <plan.json> <fresh-output-directory>\n       aetheris-game-data sign-resources <directory>\n       aetheris-game-data verify-resources <directory>\n       aetheris-game-data update-resources <https-directory-url> <store> <identity.json> [offline|force]\n       aetheris-game-data build-catalogue <request.json> [output.sqlite]\n       aetheris-game-data draft-schema-set <mapping.usmap> <prepared-directory> <selection.json> <new-output.json>\n       aetheris-game-data decode-schema-set <schema-set.json> <mapping.usmap> <prepared-directory> <identity.json|explore> <fresh-output-directory>\n       aetheris-game-data export-catalogue <mapping.usmap> <decrypted-table-directory> <en-US.json> <localized.json> <appmanifest.acf> [output [locale [image-directory]]]\n       aetheris-game-data probe-skills <mapping.usmap> <decrypted-table-directory> <output.json>\n       aetheris-game-data read-client <paks> <archive-key-file> <manifest-material-file> <fresh-work-directory>\n       aetheris-game-data extract-data <paks> <key-file> <output>\n       aetheris-game-data extract-world-maps <paks> <mapping.usmap> <key-file> <output>\n       aetheris-game-data decrypt-data <extraction> <manifest-material-file> <output>\n       aetheris-game-data probe-table <mapping.usmap> <row-struct> <decrypted.bin> <output.json>\n       aetheris-game-data probe-map <mapping.usmap> <MapData|AionWorldMapExportInfo> <decrypted.bin> <output.json>\n       aetheris-game-data probe-iostore <utoc> <key-file> [expected-toc-sha256]\n       aetheris-game-data inspect <client-directory>\n       aetheris-game-data inspect-steam-manifest <appmanifest.acf>\n       aetheris-game-data discover [search-root]...\n       aetheris-game-data decode <schema.json> <identity.json> <decrypted.bin>\n       aetheris-game-data decode-cached <schema.json> <identity.json> <decrypted.bin> <store>\n       aetheris-game-data import-reviewed <build.json> <client-directory> <store>\n       aetheris-game-data status <store>\n       aetheris-game-data purge-cache <store>\n       aetheris-game-data install-resources <bundle> <resource-store> <identity.json>\n       aetheris-game-data resource-status <resource-store>".into()),
+        _ => Err("Usage: aetheris-game-data reader-profile\n       aetheris-game-data build-catalogue <request.json> [output.sqlite]\n       aetheris-game-data draft-schema-set <mapping.usmap> <prepared-directory> <selection.json> <new-output.json>\n       aetheris-game-data decode-schema-set <schema-set.json> <mapping.usmap> <prepared-directory> <identity.json|explore> <fresh-output-directory>\n       aetheris-game-data export-catalogue <mapping.usmap> <decrypted-table-directory> <en-US.json> <localized.json> <appmanifest.acf> [output [locale [image-directory]]]\n       aetheris-game-data probe-skills <mapping.usmap> <decrypted-table-directory> <output.json>\n       aetheris-game-data read-client <paks> <archive-key-file> <manifest-material-file> <fresh-work-directory>\n       aetheris-game-data extract-data <paks> <key-file> <output>\n       aetheris-game-data extract-world-maps <paks> <mapping.usmap> <key-file> <output>\n       aetheris-game-data decrypt-data <extraction> <manifest-material-file> <output>\n       aetheris-game-data probe-table <mapping.usmap> <row-struct> <decrypted.bin> <output.json>\n       aetheris-game-data probe-map <mapping.usmap> <MapData|AionWorldMapExportInfo> <decrypted.bin> <output.json>\n       aetheris-game-data probe-iostore <utoc> <key-file> [expected-toc-sha256]\n       aetheris-game-data inspect <client-directory>\n       aetheris-game-data inspect-steam-manifest <appmanifest.acf>\n       aetheris-game-data discover [search-root]...\n       aetheris-game-data decode <schema.json> <identity.json> <decrypted.bin>\n       aetheris-game-data decode-cached <schema.json> <identity.json> <decrypted.bin> <store>\n       aetheris-game-data import-reviewed <build.json> <client-directory> <store>\n       aetheris-game-data status <store>\n       aetheris-game-data purge-cache <store>".into()),
     }
 }

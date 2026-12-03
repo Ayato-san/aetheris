@@ -129,8 +129,8 @@ Aetheris. Le contrat initial est
 Il ne contient ni mapping USMAP, ni clé, ni ligne ou texte du jeu : seulement
 les chemins, structures, versions internes, hashes de colonnes et namespaces
 nécessaires aux contrôles. `bundled(client)` sélectionne ce contrat avec un
-couple version/région exact ; les mises à jour peuvent aussi être installées
-avec les ressources signées de #45.
+couple version/région exact. Le parcours local utilise les ressources embarquées
+avec le lecteur ; le profil de mainteneur peut fournir un autre couple explicite.
 
 Le contrat lie :
 
@@ -227,11 +227,11 @@ Le normaliseur de développement `export-catalogue` conserve son mode d'analyse
 sans déclaration automatique de compatibilité ; ce contrat ne transforme pas
 ses anciennes sorties en catalogues de production.
 
-Les bundles signés acceptent `kind: "schema_set"`. Avant installation, ils
-contrôlent la compatibilité couverte par le manifeste signé, la présence du
-mapping de même empreinte, son parsing et la compilation des layouts, ainsi
-que la révision du lecteur. Un contrat seul ou un mapping simplement voisin
-ne suffit pas.
+Le parcours local vérifie le couple client/région, le mapping de même empreinte,
+son parsing, les layouts et la révision du lecteur avant décodage. Un contrat
+seul ou un mapping simplement voisin ne suffit pas. Le mécanisme de bundles
+signés précédemment prévu pour #45 a été retiré ; cette issue porte désormais
+sur une future synchronisation des données via une API centrale.
 
 ### Validation de cette intégration
 
@@ -258,8 +258,6 @@ le mapping incomplet ou différent, la révision de lecteur/protection différen
 le contexte AppVersion différent, les rapports historiques sans état établi,
 les familles incohérentes, les chemins/dossiers de sortie, les longueurs UTF-16
 extrêmes, les troncatures, les tables manquantes et l'annulation en cours.
-L'installation signée refuse un mapping absent et une compatibilité non
-couverte par la signature, sans activer une ressource défectueuse.
 
 Validation du code : **355 tests Linux distincts réussis** (suite générale de
 353 puis deux cas supplémentaires, couverts dans le dernier passage ciblé),
