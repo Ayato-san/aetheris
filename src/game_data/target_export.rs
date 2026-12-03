@@ -66,10 +66,12 @@ mod world_tests;
 pub(super) fn read(path: &Path) -> Result<Vec<u8>> {
     read_bounded(path, 512 * 1024 * 1024)
 }
+const STATEMENT_CACHE_CAPACITY: usize = 128;
+const CATALOGUE_LIMIT: usize = 2 * 1024 * 1024 * 1024;
 fn read_database(path: &Path) -> Result<Vec<u8>> {
     // The combined SQLite includes all source families, icons and projections.
     // Its bound is separate from the individual untrusted input table bound.
-    read_bounded(path, 2 * 1024 * 1024 * 1024)
+    read_bounded(path, CATALOGUE_LIMIT)
 }
 fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -115,6 +117,7 @@ fn reader_revision() -> String {
         include_str!("map_textures/package.rs"),
         include_str!("map_textures/properties.rs"),
         include_str!("map_textures/pixels.rs"),
+        include_str!("map_textures/png.rs"),
         include_str!("map_resources.rs"),
         include_str!("daevanion_graph.rs"),
         include_str!("catalogue.sql"),
@@ -151,54 +154,38 @@ pub(super) fn coverage(
     state: &str,
     diagnostic: &str,
 ) -> Result<()> {
-    db.execute(
-        "INSERT OR REPLACE INTO catalogue_coverage VALUES(?1,?2,?3)",
-        params![subject, state, diagnostic],
-    )?;
+    db.prepare_cached("INSERT OR REPLACE INTO catalogue_coverage VALUES(?1,?2,?3)")?
+        .execute(params![subject, state, diagnostic])?;
     Ok(())
 }
 pub(super) fn dictionary(db: &Connection, table: &str, code: &str) -> Result<i64> {
     if let Some(id) = db
-        .query_row(
-            &format!("SELECT id FROM {table} WHERE code=?1"),
-            [code],
-            |r| r.get(0),
-        )
+        .prepare_cached(&format!("SELECT id FROM {table} WHERE code=?1"))?
+        .query_row([code], |r| r.get(0))
         .optional()?
     {
         return Ok(id);
     }
-    let id: i64 = db.query_row(
-        &format!("SELECT COALESCE(MAX(id),0)+1 FROM {table}"),
-        [],
-        |r| r.get(0),
-    )?;
-    db.execute(
-        &format!("INSERT INTO {table}(id,code) VALUES(?1,?2)"),
-        params![id, code],
-    )?;
+    let id: i64 = db
+        .prepare_cached(&format!("SELECT COALESCE(MAX(id),0)+1 FROM {table}"))?
+        .query_row([], |r| r.get(0))?;
+    db.prepare_cached(&format!("INSERT INTO {table}(id,code) VALUES(?1,?2)"))?
+        .execute(params![id, code])?;
     Ok(id)
 }
 pub(super) fn version(db: &Connection, build: &str) -> Result<i64> {
     if let Some(id) = db
-        .query_row(
-            "SELECT id FROM client_version WHERE steam_build=?1",
-            [build],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT id FROM client_version WHERE steam_build=?1")?
+        .query_row([build], |r| r.get(0))
         .optional()?
     {
         return Ok(id);
     }
-    let id: i64 = db.query_row(
-        "SELECT COALESCE(MAX(id),0)+1 FROM client_version",
-        [],
-        |r| r.get(0),
-    )?;
-    db.execute(
-        "INSERT INTO client_version VALUES(?1,?2)",
-        params![id, build],
-    )?;
+    let id: i64 = db
+        .prepare_cached("SELECT COALESCE(MAX(id),0)+1 FROM client_version")?
+        .query_row([], |r| r.get(0))?;
+    db.prepare_cached("INSERT INTO client_version VALUES(?1,?2)")?
+        .execute(params![id, build])?;
     Ok(id)
 }
 
@@ -244,6 +231,48 @@ impl Drop for Temporary {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+fn should_compact(pages: u64, free: u64, page_size: u64) -> bool {
+    // Export builds a fresh database. Rewriting gigabytes of live image BLOBs
+    // is only worthwhile if entire unused pages occupy a substantial fraction.
+    pages.saturating_mul(page_size) > CATALOGUE_LIMIT as u64
+        || free.saturating_mul(page_size) >= 32 * 1024 * 1024 && free >= pages.div_ceil(10)
+}
+
+fn compact(db: &Connection, control: &mut super::reader::Control<'_>) -> Result<()> {
+    control.measure("catalogue.compaction", None, 1, |control| -> Result<()> {
+        control.check()?;
+        let pages: u64 = db.pragma_query_value(None, "page_count", |r| r.get::<_, i64>(0))? as u64;
+        let free: u64 =
+            db.pragma_query_value(None, "freelist_count", |r| r.get::<_, i64>(0))? as u64;
+        let page_size: u64 =
+            db.pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0))? as u64;
+        let before = pages.saturating_mul(page_size);
+        let performed = should_compact(pages, free, page_size);
+        let mut metrics = serde_json::json!({
+            "state": "decided", "performed": performed,
+            "before_bytes": before, "page_count": pages, "page_size": page_size,
+            "free_pages": free, "free_bytes": free.saturating_mul(page_size),
+            "minimum_free_bytes": 32 * 1024 * 1024, "minimum_free_percent": 10,
+            "catalogue_limit_bytes": CATALOGUE_LIMIT,
+            "reason": if before > CATALOGUE_LIMIT as u64 { "catalogue_size_limit" }
+                else if performed { "substantial_free_pages" } else { "insufficient_free_pages" }
+        });
+        control.metrics("catalogue.compaction", metrics.clone());
+        if performed {
+            control.measure("catalogue.vacuum", None, 1, |_| db.execute_batch("VACUUM"))?;
+        }
+        let after_pages: u64 =
+            db.pragma_query_value(None, "page_count", |r| r.get::<_, i64>(0))? as u64;
+        let after = after_pages.saturating_mul(page_size);
+        metrics["state"] = "complete".into();
+        metrics["after_bytes"] = after.into();
+        metrics["reclaimed_bytes"] = before.saturating_sub(after).into();
+        control.metrics("catalogue.compaction", metrics);
+        control.check()?;
+        Ok(())
+    })
 }
 
 /// The directory must contain decrypted table payloads, not encrypted DATs.
@@ -308,7 +337,9 @@ fn export_inner(
         {
             return Err(invalid("unsupported catalogue database").into());
         }
-        integrity(db, control, true)?;
+        control.measure("catalogue.previous_validation", None, 1, |control| {
+            previous_integrity(db, original.as_deref().unwrap(), control)
+        })?;
     }
     let steam = discovery::steam_manifest(manifest)?;
     let build = steam.build_id.parse::<u64>()?;
@@ -352,7 +383,9 @@ fn export_inner(
             let bytes = read(&directory.join(format!("{name}.bin")))?;
             batch.insert(
                 (*name).into(),
-                context.table(&mapping, name, structure, &bytes)?,
+                control.measure("catalogue.decode_table", Some(name), 1, |_| {
+                    context.table(&mapping, name, structure, &bytes)
+                })?,
             );
         }
         skills::check_relations(&batch)?;
@@ -364,11 +397,20 @@ fn export_inner(
     let bytes = read(&item_path)?;
     batch.insert(
         "Item".into(),
-        if let Some(context) = validated {
-            context.table(&mapping, "Item", "ItemTableItem", &bytes)?
-        } else {
-            mapping.probe_table("ItemTableItem", &bytes)?
-        },
+        control.measure(
+            "catalogue.decode_table",
+            Some("Item"),
+            1,
+            |_| -> Result<TableProbe> {
+                if let Some(context) = validated {
+                    context.table(&mapping, "Item", "ItemTableItem", &bytes)
+                } else {
+                    mapping
+                        .probe_table("ItemTableItem", &bytes)
+                        .map_err(Into::into)
+                }
+            },
+        )?,
     );
     let mut errors: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut candidates: BTreeSet<String> = [
@@ -413,13 +455,15 @@ fn export_inner(
         match read(&path) {
             Ok(bytes) => {
                 inputs.insert(path, hash(&bytes));
-                let decoded = if let Some(context) = validated {
-                    context.table(&mapping, &name, &obtaining::structure(&name), &bytes)
-                } else {
-                    mapping
-                        .probe_table(&obtaining::structure(&name), &bytes)
-                        .map_err(Into::into)
-                };
+                let decoded = control.measure("catalogue.decode_table", Some(&name), 1, |_| {
+                    if let Some(context) = validated {
+                        context.table(&mapping, &name, &obtaining::structure(&name), &bytes)
+                    } else {
+                        mapping
+                            .probe_table(&obtaining::structure(&name), &bytes)
+                            .map_err(Into::into)
+                    }
+                });
                 match decoded {
                     Ok(table) => {
                         batch.insert(name, table);
@@ -449,15 +493,19 @@ fn export_inner(
     let data_directory = directory
         .parent()
         .ok_or_else(|| invalid("table directory requires Data parent"))?;
-    let map_resources =
-        super::map_resources::read(data_directory, &mapping, &hash(&read(mapping_path)?))?;
+    let map_resources = control.measure(
+        "catalogue.map_resources",
+        data_directory.to_str(),
+        1,
+        |_| super::map_resources::read(data_directory, &mapping, &hash(&read(mapping_path)?)),
+    )?;
     let map_files = map_resources.files;
     inputs.extend(map_resources.inputs);
     batch.extend(map_resources.tables);
     errors.extend(map_resources.errors);
-    if let Some(table) =
-        world_images::read_manifest(image_directory, &hash(&read(mapping_path)?), &mut inputs)?
-    {
+    if let Some(table) = control.measure("catalogue.map_images", None, 1, |_| {
+        world_images::read_manifest(image_directory, &hash(&read(mapping_path)?), &mut inputs)
+    })? {
         batch.insert(world_images::SOURCE.into(), table);
     }
     if let Some(context) = validated {
@@ -505,17 +553,32 @@ fn export_inner(
     fs::write(&item_probe, serde_json::to_vec(&batch["Item"])?)?;
     let staged = temporary.0.join("data.sqlite");
     control.emit(super::reader::Phase::Normalize, 0, 17, Some("items"))?;
-    items::export_localized(
-        &item_probe,
-        english_path,
-        localized_path,
-        locale,
-        manifest,
-        &staged,
+    control.measure(
+        "catalogue.items",
+        None,
+        batch["Item"].layout.rows.len() as u64,
+        |_| {
+            items::export_localized(
+                &item_probe,
+                english_path,
+                localized_path,
+                locale,
+                manifest,
+                &staged,
+            )
+        },
     )?;
     let en: Localization = serde_json::from_slice(&read(english_path)?)?;
     let localized: Localization = serde_json::from_slice(&read(localized_path)?)?;
     let mut db = Connection::open(&staged)?;
+    db.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
+    control.metrics(
+        "catalogue.statements",
+        serde_json::json!({
+            "cache_capacity": STATEMENT_CACHE_CAPACITY,
+            "policy": "connection_local_lru"
+        }),
+    );
     db.execute_batch("PRAGMA foreign_keys=OFF")?;
     let tx = db.transaction()?;
     tx.execute_batch(include_str!("catalogue.sql"))?;
@@ -545,7 +608,9 @@ fn export_inner(
     }
     control.check()?;
     control.emit(super::reader::Phase::Normalize, 1, 17, Some("skills"))?;
-    super::skill_database::write(&tx, &batch, &en, &localized, current)?;
+    control.measure("catalogue.skills", None, 1, |_| {
+        super::skill_database::write(&tx, &batch, &en, &localized, current)
+    })?;
     let mut summary = Summary {
         output: output.to_owned(),
         steam_build: steam.build_id,
@@ -615,6 +680,7 @@ fn export_inner(
         if retained.contains(name) {
             continue;
         }
+        control.measure("catalogue.persist_source_rows", Some(name), table.layout.rows.len() as u64, |_| -> Result<()> {
         let compressed = lz4_flex::compress_prepend_size(&serde_json::to_vec(&table.layout.rows)?);
         tx.execute(
             "INSERT INTO catalogue_sources VALUES(?1,?2,?3,?4,?5,?6,'decoded',?7,?8)",
@@ -635,6 +701,8 @@ fn export_inner(
             "uninterpreted",
             "structurally decoded; complete source retained; semantic interpretation is field-specific",
         )?;
+        Ok(())
+        })?;
     }
     if !retained.is_empty()
         && let Some(old) = &previous
@@ -666,8 +734,12 @@ fn export_inner(
         17,
         Some("item and effect relations"),
     )?;
-    projection::write(&tx, &batch, &en, &localized, image_directory)?;
-    evidence::write(&tx, &batch)?;
+    control.measure("catalogue.item_effect_relations", None, 1, |control| {
+        projection::write(&tx, &batch, &en, &localized, image_directory, control)
+    })?;
+    control.measure("catalogue.evidence", None, 1, |_| {
+        evidence::write(&tx, &batch)
+    })?;
     control.check()?;
     control.check()?;
     control.emit(
@@ -676,40 +748,63 @@ fn export_inner(
         17,
         Some("crafting_quests"),
     )?;
-    crafting_quests::write(&tx, &batch, &en, &localized, current)?;
+    control.measure("catalogue.crafting_quests", None, 1, |_| {
+        crafting_quests::write(&tx, &batch, &en, &localized, current)
+    })?;
     control.check()?;
     control.emit(super::reader::Phase::Normalize, 4, 17, Some("achievements"))?;
-    achievements::write(&tx, &batch, &en, &localized, current, image_directory)?;
+    control.measure("catalogue.achievements", None, 1, |_| {
+        achievements::write(&tx, &batch, &en, &localized, current, image_directory)
+    })?;
     control.check()?;
     control.emit(super::reader::Phase::Normalize, 5, 17, Some("companions"))?;
-    companions::write(&tx, &batch, &en, &localized, current, image_directory)?;
+    control.measure("catalogue.companions", None, 1, |_| {
+        companions::write(&tx, &batch, &en, &localized, current, image_directory)
+    })?;
     control.check()?;
     control.emit(super::reader::Phase::Normalize, 6, 17, Some("daevanion"))?;
-    daevanion::write(&tx, &batch, &en, &localized, current, image_directory)?;
+    control.measure("catalogue.daevanion", None, 1, |_| {
+        daevanion::write(&tx, &batch, &en, &localized, current, image_directory)
+    })?;
     control.check()?;
     control.emit(super::reader::Phase::Normalize, 7, 17, Some("world"))?;
-    world::write(&tx, &batch, &en, &localized, current, image_directory)?;
+    control.measure("catalogue.world", None, 1, |control| {
+        world::write(
+            &tx,
+            &batch,
+            &en,
+            &localized,
+            current,
+            image_directory,
+            control,
+        )
+    })?;
     pipeline::retain_stat_labels(&tx, previous.as_ref(), locale)?;
     control.emit(super::reader::Phase::Normalize, 8, 17, Some("changes"))?;
-    changes::record(
-        &tx,
-        previous.as_ref(),
-        &batch,
-        &retained,
-        current,
-        locale,
-        &mut summary,
-        &en,
-        &localized,
-    )?;
+    control.measure("catalogue.changes", None, 1, |control| {
+        changes::record(
+            &tx,
+            previous.as_ref(),
+            &batch,
+            &retained,
+            current,
+            locale,
+            &mut summary,
+            &en,
+            &localized,
+            control,
+        )
+    })?;
     control.emit(super::reader::Phase::Normalize, 9, 17, Some("coverage"))?;
-    pipeline::coverage_report(&tx, validated, &batch)?;
+    control.measure("catalogue.coverage", None, batch.len() as u64, |_| {
+        pipeline::coverage_report(&tx, validated, &batch)
+    })?;
     control.emit(super::reader::Phase::Normalize, 10, 17, Some("commit"))?;
     tx.pragma_update(None, "user_version", 18)?;
-    tx.commit()?;
+    control.measure("catalogue.commit", None, 1, |_| tx.commit())?;
     db.execute_batch("PRAGMA foreign_keys=ON")?;
     control.emit(super::reader::Phase::Normalize, 11, 17, Some("compact"))?;
-    db.execute_batch("VACUUM")?;
+    compact(&db, control)?;
     integrity(&db, control, false)?;
     control.emit(super::reader::Phase::Normalize, 14, 17, Some("summary"))?;
     summary.items =
@@ -793,7 +888,12 @@ fn export_inner(
                 path.display()
             )),
         )?;
-        if hash(&read(&path)?) != expected {
+        if control.measure(
+            "catalogue.verify_source_bytes",
+            path.to_str(),
+            fs::metadata(&path)?.len(),
+            |_| -> Result<bool> { Ok(hash(&read(&path)?) != expected) },
+        )? {
             return Err(invalid(format!("catalogue source changed: {}", path.display())).into());
         }
     }
@@ -806,11 +906,14 @@ fn export_inner(
         17,
         Some("catalogue publication"),
     )?;
-    crate::engine_ini::storage::atomic_replace(
-        output,
-        &read_database(&staged)?,
-        original.as_deref(),
-    )?;
+    control.measure("catalogue.publish", output.to_str(), 1, |_| -> Result<()> {
+        crate::engine_ini::storage::atomic_replace(
+            output,
+            &read_database(&staged)?,
+            original.as_deref(),
+        )?;
+        Ok(())
+    })?;
     control.emit(
         super::reader::Phase::Normalize,
         17,
@@ -819,6 +922,68 @@ fn export_inner(
     )?;
     Ok(summary)
 }
+fn previous_integrity(
+    db: &Connection,
+    original: &[u8],
+    control: &mut super::reader::Control<'_>,
+) -> Result<()> {
+    let parents = [("catalogue_sources", "name"), ("catalogue_icons", "id")];
+    let mut large_keys = Vec::new();
+    for (table, key) in parents {
+        let without_rowid = db
+            .query_row(
+                "SELECT wr FROM pragma_table_list WHERE schema='main' AND name=?1",
+                [table],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if without_rowid {
+            large_keys.push((table, key));
+        }
+    }
+    if large_keys.is_empty() {
+        return integrity(db, control, true);
+    }
+    // Already-published catalogues are read-only. Validate an indexed disposable
+    // snapshot when their old layout stores large BLOBs in the primary tree.
+    // No schema or data in the published file is changed.
+    control.emit(
+        super::reader::Phase::Normalize,
+        0,
+        17,
+        Some("Préparation du contrôle du précédent catalogue"),
+    )?;
+    let parent = Path::new(
+        db.path()
+            .ok_or_else(|| invalid("previous catalogue has no file"))?,
+    )
+    .parent()
+    .unwrap();
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let temporary = Temporary(parent.join(format!(".fk-{}", hex::encode(random))));
+    fs::create_dir(&temporary.0)?;
+    let path = temporary.0.join("check.sqlite");
+    control.measure(
+        "catalogue.previous_snapshot_bytes",
+        path.to_str(),
+        original.len() as u64,
+        |_| fs::write(&path, original),
+    )?;
+    control.check()?;
+    let snapshot = Connection::open(&path)?;
+    for (table, key) in large_keys {
+        control.measure("catalogue.previous_key_index", Some(table), 1, |_| {
+            snapshot.execute_batch(&format!(
+                "CREATE UNIQUE INDEX IF NOT EXISTS fk_check_{table} ON {table}({key})"
+            ))
+        })?;
+        control.check()?;
+    }
+    integrity(&snapshot, control, true)
+}
+
 fn integrity(
     db: &Connection,
     control: &mut super::reader::Control<'_>,
@@ -834,7 +999,10 @@ fn integrity(
             "catalogue integrity"
         }),
     )?;
-    if db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok" {
+    if control.measure("catalogue.integrity_check", None, 1, |_| {
+        db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+    })? != "ok"
+    {
         return Err(invalid("invalid target catalogue integrity").into());
     }
     control.emit(
@@ -847,8 +1015,47 @@ fn integrity(
             "catalogue foreign keys"
         }),
     )?;
-    if db.prepare("PRAGMA foreign_key_check")?.exists([])? {
-        return Err(invalid("invalid target catalogue foreign keys").into());
+    let tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut checked = Vec::new();
+    for table in tables {
+        control.check()?;
+        let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+        if db
+            .prepare(&format!("PRAGMA foreign_key_list({quoted})"))?
+            .exists([])?
+        {
+            checked.push((table, quoted));
+        }
+    }
+    for (index, (table, quoted)) in checked.iter().enumerate() {
+        control.emit(
+            super::reader::Phase::Normalize,
+            if previous { 0 } else { 13 },
+            17,
+            Some(&format!(
+                "{} · {table} ({}/{})",
+                if previous {
+                    "Clés étrangères du précédent catalogue"
+                } else {
+                    "Clés étrangères"
+                },
+                index + 1,
+                checked.len()
+            )),
+        )?;
+        if control.measure(
+            "catalogue.foreign_keys_table",
+            Some(table),
+            1,
+            |_| -> rusqlite::Result<bool> {
+                db.prepare(&format!("PRAGMA foreign_key_check({quoted})"))?
+                    .exists([])
+            },
+        )? {
+            return Err(invalid(format!("invalid target catalogue foreign keys: {table}")).into());
+        }
     }
     Ok(())
 }

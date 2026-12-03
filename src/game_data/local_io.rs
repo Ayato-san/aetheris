@@ -327,7 +327,12 @@ fn schemas(
     Err("No declared schema/mapping pair for selected client".into())
 }
 pub(super) fn cached(store: &Path, cache: &Catalogue, control: &mut Control<'_>) -> Result<()> {
-    let path = cache.path.canonicalize()?;
+    let path = cache.path.canonicalize().map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("Catalogue {} : {error}", cache.path.display()),
+        )
+    })?;
     let shared = super::shared_path(store);
     if !path.starts_with(store.canonicalize()?)
         && shared.canonicalize().ok().as_ref() != Some(&path)
@@ -343,6 +348,41 @@ pub(super) fn cached(store: &Path, cache: &Catalogue, control: &mut Control<'_>)
         return Err("Catalogue cache client identity changed".into());
     }
     Ok(())
+}
+
+/// A previous catalogue supplies change tracking, but is not an extraction input.
+/// It can disappear after inspection (for example when the user removes data.sqlite).
+fn seed_previous(
+    store: &Path,
+    previous: &Catalogue,
+    output: &Path,
+    control: &mut Control<'_>,
+) -> Result<bool> {
+    control.measure(
+        "catalogue.previous_copy",
+        previous.path.to_str(),
+        1,
+        |control| {
+            if let Err(error) = cached(store, previous, control) {
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+                {
+                    control.check()?;
+                    return Ok(false);
+                }
+                return Err(error);
+            }
+            copy(&previous.path, output, control).map_err(|error| {
+                io::Error::other(format!(
+                    "Copie du catalogue {} vers {} : {error}",
+                    previous.path.display(),
+                    output.display()
+                ))
+            })?;
+            Ok(true)
+        },
+    )
 }
 // Installation ownership lives in preferences, not in the directory tree. Keep
 // this parent short: SQLite also creates staging databases and journal files
@@ -363,6 +403,12 @@ pub(super) fn catalogue_identity(path: &Path) -> Result<ClientIdentity> {
     Ok(db.query_row("SELECT v.steam_build,m.region FROM catalogue_manifest m JOIN client_version v ON v.id=m.build_id WHERE m.id=1 AND m.region_state='verified'",[],|r|Ok(ClientIdentity{version:r.get(0)?,region:r.get(1)?}))?)
 }
 pub(super) fn hash(path: &Path, control: &mut Control<'_>) -> Result<String> {
+    let bytes = fs::metadata(path)?.len();
+    control.measure("filesystem.hash_bytes", path.to_str(), bytes, |control| {
+        hash_inner(path, control)
+    })
+}
+fn hash_inner(path: &Path, control: &mut Control<'_>) -> Result<String> {
     let mut file = fs::File::open(path)?;
     let mut sha = Sha256::new();
     let mut buffer = vec![0; 256 * 1024];
@@ -377,6 +423,12 @@ pub(super) fn hash(path: &Path, control: &mut Control<'_>) -> Result<String> {
     Ok(hex::encode(sha.finalize()))
 }
 pub(super) fn copy(source: &Path, destination: &Path, control: &mut Control<'_>) -> Result<String> {
+    let bytes = fs::metadata(source)?.len();
+    control.measure("filesystem.copy_bytes", source.to_str(), bytes, |control| {
+        copy_inner(source, destination, control)
+    })
+}
+fn copy_inner(source: &Path, destination: &Path, control: &mut Control<'_>) -> Result<String> {
     let mut input = fs::File::open(source)?;
     let mut output = fs::OpenOptions::new()
         .create_new(true)
@@ -517,7 +569,10 @@ pub(super) fn build(
                 "Selected inputs changed before extraction",
             ));
         }
-        let before = game_data::inventory_with_control(&i.root, control)
+        let before = control
+            .measure("inventory.before", i.root.to_str(), 1, |control| {
+                game_data::inventory_with_control(&i.root, control)
+            })
             .map_err(|e| classify(FailureKind::Container, e))?;
         if !before.problems.is_empty() {
             return Err(failure(FailureKind::Container, before.problems.join("; ")));
@@ -572,18 +627,23 @@ pub(super) fn build(
         fs::create_dir_all(output.parent().unwrap())
             .map_err(|e| failure(FailureKind::Storage, e))?;
         if let Some(previous) = &i.catalogue {
-            cached(store, previous, control).map_err(|e| failure(FailureKind::Storage, e))?;
-            copy(&previous.path, &output, control)
+            seed_previous(store, previous, &output, control)
                 .map_err(|e| classify(FailureKind::Storage, e))?;
         }
-        let summary = pipeline::export(&request, &output, control)
+        let summary = control
+            .measure("catalogue.export", output.to_str(), 1, |control| {
+                pipeline::export(&request, &output, control)
+            })
             .map_err(|e| classify(FailureKind::Coverage, e))?;
         fs::write(
             work.join("catalogue.json"),
             serde_json::to_vec_pretty(&summary).map_err(|e| failure(FailureKind::Storage, e))?,
         )
         .map_err(|e| failure(FailureKind::Storage, e))?;
-        let after = game_data::inventory_with_control(&i.root, control)
+        let after = control
+            .measure("inventory.after", i.root.to_str(), 1, |control| {
+                game_data::inventory_with_control(&i.root, control)
+            })
             .map_err(|e| classify(FailureKind::SourceChanged, e))?;
         if before != after
             || stamp_installation(i).map_err(|e| failure(FailureKind::SourceChanged, e))? != i.stamp
@@ -637,13 +697,16 @@ fn extract_images(
     control: &mut Control<'_>,
 ) -> Result<PathBuf> {
     let images = work.join("images");
-    let icons = game_data::map_textures::icons::extract(paks, mapping, key, &images, control)?;
+    let icons = control.measure("images.icons_and_sprites", None, 1, |control| {
+        game_data::map_textures::icons::extract(paks, mapping, key, &images, control)
+    })?;
     if icons["images"].as_u64().unwrap_or(0) == 0 {
         return Err("No client images could be decoded; see the image extraction report".into());
     }
     let map_directory = work.join("map-images");
-    let maps =
-        game_data::map_textures::extract_with_control(paks, mapping, key, &map_directory, control)?;
+    let maps = control.measure("images.maps", None, 1, |control| {
+        game_data::map_textures::extract_with_control(paks, mapping, key, &map_directory, control)
+    })?;
     if map_directory.join("WorldMaps").is_dir() {
         fs::rename(map_directory.join("WorldMaps"), images.join("WorldMaps"))?;
     }
@@ -751,19 +814,28 @@ fn classify(default: FailureKind, error: impl ToString) -> Failure {
     Failure { kind, detail }
 }
 
-pub(super) fn priority() -> Result<()> {
+pub(super) fn priority(control: &mut Control<'_>) -> Result<()> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
-            THREAD_PRIORITY_LOWEST,
+            GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_LOWEST,
         };
-        // Thread-local priority affects neither the UI nor the game process.
-        if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) } == 0
-            && unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) } == 0
-        {
+        // Lower CPU priority only. Background mode also deprioritizes disk I/O
+        // and memory, which can stall the SQLite writer and archive validation.
+        // Each job starts on a fresh thread; there is no background mode to end.
+        if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) } == 0 {
             return Err(io::Error::last_os_error().into());
         }
+        control.metrics(
+            "worker.scheduling",
+            serde_json::json!({
+                "platform": "windows",
+                "cpu_policy": "lowest",
+                "thread_priority": unsafe { GetThreadPriority(GetCurrentThread()) },
+                "io_policy": "inherited",
+                "background_mode_requested": false
+            }),
+        );
     }
     #[cfg(target_os = "linux")]
     {
@@ -773,7 +845,15 @@ pub(super) fn priority() -> Result<()> {
         if unsafe { nice(10) } == -1 {
             return Err(io::Error::last_os_error().into());
         }
+        control.metrics(
+            "worker.scheduling",
+            serde_json::json!({
+                "platform": "linux", "cpu_policy": "nice_increment_10", "io_policy": "inherited"
+            }),
+        );
     }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = control;
     Ok(())
 }
 
@@ -781,6 +861,48 @@ pub(super) fn priority() -> Result<()> {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[cfg(windows)]
+    #[test]
+    fn catalogue_worker_reduces_cpu_priority_without_background_io_mode() {
+        std::thread::spawn(|| {
+            use windows_sys::Win32::{
+                Foundation::{ERROR_THREAD_MODE_NOT_BACKGROUND, GetLastError},
+                System::Threading::{
+                    GetCurrentThread, GetThreadPriority, SetThreadPriority,
+                    THREAD_MODE_BACKGROUND_END, THREAD_PRIORITY_LOWEST,
+                },
+            };
+            let cancel = AtomicBool::new(false);
+            let mut events = Vec::new();
+            priority(
+                &mut Control::new(&cancel, &mut |_| {})
+                    .with_timing(&mut |event| events.push(event)),
+            )
+            .unwrap();
+            assert_eq!(
+                unsafe { GetThreadPriority(GetCurrentThread()) },
+                THREAD_PRIORITY_LOWEST
+            );
+            // This would succeed if background mode were still active. The
+            // thread is disposable, so even a regression cannot affect siblings.
+            let ended =
+                unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END) };
+            let error = unsafe { GetLastError() };
+            assert_eq!(ended, 0);
+            assert_eq!(error, ERROR_THREAD_MODE_NOT_BACKGROUND);
+            let details = events
+                .iter()
+                .find(|e| e.block == "worker.scheduling")
+                .unwrap()
+                .details
+                .as_ref()
+                .unwrap();
+            assert_eq!(details["background_mode_requested"], false);
+            assert_eq!(details["thread_priority"], THREAD_PRIORITY_LOWEST);
+        })
+        .join()
+        .unwrap();
+    }
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
@@ -818,6 +940,74 @@ mod tests {
             source_fingerprint: None,
         }
     }
+    #[test]
+    fn missing_previous_catalogue_does_not_block_a_fresh_import() {
+        let f = Fixture::new();
+        let store = f.0.join("game-data");
+        fs::create_dir_all(&store).unwrap();
+        let mut previous = cache(&store);
+        // The build keeps its installation snapshot even if a later scan clears
+        // the missing catalogue from preferences.
+        fs::remove_file(&previous.path).unwrap();
+        let output = catalogue_path(&store, "next");
+        fs::create_dir_all(output.parent().unwrap()).unwrap();
+        assert!(
+            !seed_previous(
+                &store,
+                &previous,
+                &output,
+                &mut control!(&AtomicBool::new(false))
+            )
+            .unwrap()
+        );
+        assert!(!output.exists());
+        assert!(
+            seed_previous(
+                &store,
+                &previous,
+                &output,
+                &mut control!(&AtomicBool::new(true))
+            )
+            .is_err()
+        );
+        let error = cached(&store, &previous, &mut control!(&AtomicBool::new(false))).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&previous.path.display().to_string())
+        );
+
+        previous = cache(&store);
+        fs::write(&previous.path, b"corrupt existing catalogue").unwrap();
+        assert!(
+            seed_previous(
+                &store,
+                &previous,
+                &output,
+                &mut control!(&AtomicBool::new(false))
+            )
+            .is_err()
+        );
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn previous_catalogue_is_copied_for_change_tracking() {
+        let f = Fixture::new();
+        let previous = cache(&f.0);
+        let output = f.0.join("next.sqlite");
+        assert!(
+            seed_previous(
+                &f.0,
+                &previous,
+                &output,
+                &mut control!(&AtomicBool::new(false))
+            )
+            .unwrap()
+        );
+        assert_eq!(fs::read(output).unwrap(), fs::read(previous.path).unwrap());
+    }
+
     #[test]
     fn flat_catalogue_paths_allow_windows_sqlite_staging_and_publication() {
         let f = Fixture::new();

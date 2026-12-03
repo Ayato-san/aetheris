@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File},
+    fs,
     io::{self},
     path::{Path, PathBuf},
 };
@@ -20,6 +20,7 @@ pub mod daevanion_graph;
 #[cfg(debug_assertions)]
 pub mod debug_browser;
 pub mod discovery;
+mod inventory;
 pub mod items;
 pub mod local;
 pub mod map_resources;
@@ -33,7 +34,9 @@ pub mod skill_database;
 pub mod skill_descriptions;
 pub mod skills;
 pub mod target_export;
+mod timing;
 pub mod usmap;
+mod workers;
 
 /// Shared game reference database in Aetheris user data.
 pub fn database_path() -> catalog::Result<PathBuf> {
@@ -222,86 +225,7 @@ pub fn inspect_with_control(
     root: &Path,
     control: &mut reader::Control<'_>,
 ) -> io::Result<Vec<Archive>> {
-    use std::io::Read;
-    control.check()?;
-    if !fs::symlink_metadata(root)?.file_type().is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "client path is not a directory",
-        ));
-    }
-    let mut paths = Vec::new();
-    visit(root, root, &mut paths)?;
-    paths.sort();
-    if paths.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "no pak, utoc, or ucas files found",
-        ));
-    }
-    let total = paths
-        .iter()
-        .try_fold(0u64, |total, (path, _)| -> io::Result<u64> {
-            total
-                .checked_add(fs::metadata(path)?.len())
-                .ok_or_else(|| io::Error::other("archive size overflow"))
-        })?;
-    let mut completed = 0u64;
-    paths
-        .into_iter()
-        .map(|(path, components)| {
-            let initial = fs::symlink_metadata(&path)?;
-            if !initial.is_file() {
-                return Err(io::Error::other("archive replaced before inspection"));
-            }
-            let mut file = File::open(&path)?;
-            let before = file.metadata()?;
-            let mut hash = Sha256::new();
-            let mut size = 0u64;
-            let mut buffer = vec![0; 256 * 1024];
-            loop {
-                control.check()?;
-                let n = file.read(&mut buffer)?;
-                if n == 0 {
-                    break;
-                }
-                hash.update(&buffer[..n]);
-                size += n as u64;
-                if size % (64 * 1024 * 1024) < n as u64 {
-                    control.emit(
-                        reader::Phase::Inventory,
-                        (completed + size) as usize,
-                        total as usize,
-                        Some(&components.join("/")),
-                    )?;
-                }
-            }
-            completed += size;
-            control.emit(
-                reader::Phase::Inventory,
-                completed as usize,
-                total as usize,
-                Some(&components.join("/")),
-            )?;
-            let after = file.metadata()?;
-            let current = fs::symlink_metadata(&path)?;
-            if size != before.len()
-                || before.len() != after.len()
-                || before.modified()? != after.modified()?
-                || !current.is_file()
-                || current.len() != after.len()
-                || current.modified()? != after.modified()?
-                || initial.modified()? != before.modified()?
-            {
-                return Err(io::Error::other("archive changed during inspection"));
-            }
-            Ok(Archive {
-                path: components,
-                size,
-                sha256: hex::encode(hash.finalize()),
-            })
-        })
-        .collect()
+    inventory::inspect(root, None, control)
 }
 
 fn visit(root: &Path, dir: &Path, paths: &mut Vec<(PathBuf, Vec<String>)>) -> io::Result<()> {

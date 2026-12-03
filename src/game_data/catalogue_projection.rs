@@ -101,10 +101,9 @@ impl<'a> Projection<'a> {
     }
 
     pub(super) fn source(&self, family: &str, id: i64, source: &str, row: usize) -> Result<()> {
-        self.db.execute(
-            "INSERT OR IGNORE INTO catalogue_entity_sources VALUES(?1,?2,?3,?4)",
-            params![family, id, source, row as i64],
-        )?;
+        self.db
+            .prepare_cached("INSERT OR IGNORE INTO catalogue_entity_sources VALUES(?1,?2,?3,?4)")?
+            .execute(params![family, id, source, row as i64])?;
         Ok(())
     }
     pub(super) fn code(&self, value: &Value) -> Result<Option<i64>> {
@@ -113,7 +112,7 @@ impl<'a> Projection<'a> {
         };
         let id = dictionary(self.db, "catalogue_codes", code)?;
         if let Some((ty, code)) = code.split_once("::") {
-            self.db.execute("UPDATE catalogue_codes SET name_en=(SELECT name_en FROM catalogue_labels WHERE enum_type=?1 AND code=?2),name_localized=(SELECT name_localized FROM catalogue_labels WHERE enum_type=?1 AND code=?2) WHERE id=?3",params![ty,code,id])?;
+            self.db.prepare_cached("UPDATE catalogue_codes SET name_en=(SELECT name_en FROM catalogue_labels WHERE enum_type=?1 AND code=?2),name_localized=(SELECT name_localized FROM catalogue_labels WHERE enum_type=?1 AND code=?2) WHERE id=?3")?.execute(params![ty,code,id])?;
         }
         Ok(Some(id))
     }
@@ -123,7 +122,8 @@ impl<'a> Projection<'a> {
         };
         Ok(self
             .db
-            .query_row("SELECT id FROM races WHERE code=?1", [code], |r| r.get(0))
+            .prepare_cached("SELECT id FROM races WHERE code=?1")?
+            .query_row([code], |r| r.get(0))
             .optional()?)
     }
     #[allow(clippy::too_many_arguments)]
@@ -193,9 +193,11 @@ impl<'a> Projection<'a> {
         } else {
             None
         };
-        self.db.execute(
-            "INSERT INTO catalogue_references VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-            params![
+        self.db
+            .prepare_cached(
+                "INSERT INTO catalogue_references VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            )?
+            .execute(params![
                 origin.family,
                 origin.id,
                 origin.source,
@@ -207,8 +209,7 @@ impl<'a> Projection<'a> {
                 target_row,
                 state,
                 if candidate { "candidate" } else { "verified" }
-            ],
-        )?;
+            ])?;
         if !matches.is_empty() && (matches.len() == 1 || group) {
             if dependency {
                 for pos in &matches {
@@ -254,9 +255,11 @@ impl<'a> Projection<'a> {
         kind: &Value,
         value: &Value,
     ) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO catalogue_conditions VALUES(?1,?2,?3,?4,?5,?6,?7,'uninterpreted')",
-            params![
+        self.db
+            .prepare_cached(
+                "INSERT INTO catalogue_conditions VALUES(?1,?2,?3,?4,?5,?6,?7,'uninterpreted')",
+            )?
+            .execute(params![
                 origin.family,
                 origin.id,
                 origin.source,
@@ -264,8 +267,7 @@ impl<'a> Projection<'a> {
                 path,
                 self.code(kind)?,
                 serde_json::to_string(value)?
-            ],
-        )?;
+            ])?;
         Ok(())
     }
     pub(super) fn texts(&self, origin: &Origin<'_>, row: &Value) -> Result<Vec<(String, String)>> {
@@ -297,15 +299,42 @@ pub(super) fn fingerprints(
     loc: &Localization,
     families: &[&str],
 ) -> Result<Fingerprints> {
+    if families.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let mut evidence: BTreeMap<(String, i64), EntryEvidence> = BTreeMap::new();
-    for result in db.prepare("SELECT family,source_id,source_name,source_row FROM catalogue_entity_sources ORDER BY family,source_id,source_name,source_row")?.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?)))? {
-        let (family,id,source,pos)=result?;
-        if !families.contains(&family.as_str()) {continue;}
-        let row=&batch[&source].layout.rows[usize::try_from(pos)?];
-        let mut keys=Vec::new();text_keys(row,"",&mut keys);
-        let english:Vec<_>=keys.iter().map(|(path,key)|(path,key,text(en,Some(key)))).collect();
-        let localized:Vec<_>=keys.iter().map(|(path,key)|(path,key,text(loc,Some(key)))).collect();
-        evidence.entry((family,id)).or_default().push((hash(&serde_json::to_vec(&(source,row))?),hash(&serde_json::to_vec(&english)?),hash(&serde_json::to_vec(&localized)?)));
+    let placeholders = vec!["?"; families.len()].join(",");
+    let sql = format!(
+        "SELECT family,source_id,source_name,source_row FROM catalogue_entity_sources WHERE family IN({placeholders}) ORDER BY family,source_id,source_name,source_row"
+    );
+    for result in
+        db.prepare_cached(&sql)?
+            .query_map(rusqlite::params_from_iter(families.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?
+    {
+        let (family, id, source, pos) = result?;
+        let row = &batch[&source].layout.rows[usize::try_from(pos)?];
+        let mut keys = Vec::new();
+        text_keys(row, "", &mut keys);
+        let english: Vec<_> = keys
+            .iter()
+            .map(|(path, key)| (path, key, text(en, Some(key))))
+            .collect();
+        let localized: Vec<_> = keys
+            .iter()
+            .map(|(path, key)| (path, key, text(loc, Some(key))))
+            .collect();
+        evidence.entry((family, id)).or_default().push((
+            hash(&serde_json::to_vec(&(source, row))?),
+            hash(&serde_json::to_vec(&english)?),
+            hash(&serde_json::to_vec(&localized)?),
+        ));
     }
     let mut result = BTreeMap::new();
     for (key, mut parts) in evidence {

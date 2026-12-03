@@ -149,8 +149,9 @@ pub fn decrypt_extraction_with_control(
         }
         Ok(bytes)
     };
-    let keys =
-        KeyRing::from_versioned_manifest_with_control(&read(manifests[0])?, material, control)?;
+    let keys = control.measure("assets.key_context", None, 1, |control| {
+        KeyRing::from_versioned_manifest_with_control(&read(manifests[0])?, material, control)
+    })?;
     let mut report = Decryption {
         payload_stage: Some("decrypted".into()),
         protection: Some(super::schema_set::PROTECTION.into()),
@@ -170,50 +171,55 @@ pub fn decrypt_extraction_with_control(
         if !lower.ends_with(".dat") || lower.ends_with("/key_manifest.dat") {
             continue;
         }
-        let result = (|| -> io::Result<DecodedAsset> {
-            let bytes = read(file)?;
-            let (family, payload) = if lower.contains("/l10n/") {
-                let raw = keys.current_localization(&bytes, &file.path)?;
-                let strings = localization(&raw)?;
-                let json = super::archives::destination(
+        let result = control.measure(
+            "assets.decrypt_file",
+            Some(&file.path),
+            1,
+            |control| -> io::Result<DecodedAsset> {
+                let bytes = read(file)?;
+                let (family, payload) = if lower.contains("/l10n/") {
+                    let raw = keys.current_localization(&bytes, &file.path)?;
+                    let strings = localization(&raw)?;
+                    let json = super::archives::destination(
+                        &output,
+                        &Path::new(&file.path).with_extension("json"),
+                    )?;
+                    crate::engine_ini::storage::atomic_replace(
+                        &json,
+                        &serde_json::to_vec(&strings)?,
+                        None,
+                    )?;
+                    ("localization", raw)
+                } else if lower.contains("/data/table/") || lower.contains("/startupdata/table/") {
+                    ("table", keys.current_table(&bytes, &file.path)?)
+                } else if lower.contains("/data/mapdatahierarchy/") {
+                    ("map_hierarchy", bytes)
+                } else if lower.contains("/data/mapevent/") {
+                    let payload = map_payload(&bytes)?;
+                    serde_json::from_slice::<serde_json::Value>(&payload)?;
+                    ("map_event", payload)
+                } else if lower.contains("/data/map/") && lower.ends_with("/mapdata.dat") {
+                    ("map", map_payload(&bytes)?)
+                } else if lower.contains("/data/worldmap/") {
+                    ("world_map", map_payload(&bytes)?)
+                } else {
+                    return Err(invalid("unsupported protected asset family"));
+                };
+                control.check()?;
+                let destination = super::archives::destination(
                     &output,
-                    &Path::new(&file.path).with_extension("json"),
+                    &Path::new(&file.path).with_extension("bin"),
                 )?;
-                crate::engine_ini::storage::atomic_replace(
-                    &json,
-                    &serde_json::to_vec(&strings)?,
-                    None,
-                )?;
-                ("localization", raw)
-            } else if lower.contains("/data/table/") || lower.contains("/startupdata/table/") {
-                ("table", keys.current_table(&bytes, &file.path)?)
-            } else if lower.contains("/data/mapdatahierarchy/") {
-                ("map_hierarchy", bytes)
-            } else if lower.contains("/data/mapevent/") {
-                let payload = map_payload(&bytes)?;
-                serde_json::from_slice::<serde_json::Value>(&payload)?;
-                ("map_event", payload)
-            } else if lower.contains("/data/map/") && lower.ends_with("/mapdata.dat") {
-                ("map", map_payload(&bytes)?)
-            } else if lower.contains("/data/worldmap/") {
-                ("world_map", map_payload(&bytes)?)
-            } else {
-                return Err(invalid("unsupported protected asset family"));
-            };
-            control.check()?;
-            let destination = super::archives::destination(
-                &output,
-                &Path::new(&file.path).with_extension("bin"),
-            )?;
-            crate::engine_ini::storage::atomic_replace(&destination, &payload, None)?;
-            Ok(DecodedAsset {
-                path: file.path.clone(),
-                source_sha256: file.sha256.clone(),
-                output_sha256: hex::encode(Sha256::digest(&payload)),
-                family: family.into(),
-                bytes: payload.len(),
-            })
-        })();
+                crate::engine_ini::storage::atomic_replace(&destination, &payload, None)?;
+                Ok(DecodedAsset {
+                    path: file.path.clone(),
+                    source_sha256: file.sha256.clone(),
+                    output_sha256: hex::encode(Sha256::digest(&payload)),
+                    family: family.into(),
+                    bytes: payload.len(),
+                })
+            },
+        );
         match result {
             Ok(asset) => report.files.push(asset),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),

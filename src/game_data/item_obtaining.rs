@@ -85,31 +85,80 @@ struct Origin<'a> {
     table: &'a str,
     row: usize,
 }
-fn source(
-    db: &Connection,
-    item: i64,
-    origin: &Origin<'_>,
-    path: &str,
-    evidence: &str,
-    quantity: (Option<i64>, Option<i64>),
-    weight: Option<String>,
-) -> Result<()> {
-    let Origin { kind, table, row } = *origin;
-    let (min, max) = quantity;
-    let ty = dictionary(db, "item_obtaining_types", kind)?;
-    db.execute(
-        "INSERT OR IGNORE INTO item_obtaining_sources VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-        params![
+struct Writer<'a> {
+    db: &'a Connection,
+    sources: rusqlite::CachedStatement<'a>,
+    routes: rusqlite::CachedStatement<'a>,
+    types: BTreeMap<String, i64>,
+}
+impl<'a> Writer<'a> {
+    fn new(db: &'a Connection) -> Result<Self> {
+        Ok(Self {
+            db,
+            sources: db.prepare_cached(
+                "INSERT OR IGNORE INTO item_obtaining_sources VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            )?,
+            routes: db.prepare_cached(
+                "INSERT INTO item_obtaining_routes VALUES(?1,?2,'ItemGetRoute',?3,?4,?5,?6,?7)",
+            )?,
+            types: BTreeMap::new(),
+        })
+    }
+    fn source(
+        &mut self,
+        item: i64,
+        origin: &Origin<'_>,
+        path: &str,
+        evidence: &str,
+        quantity: (Option<i64>, Option<i64>),
+        weight: Option<String>,
+    ) -> Result<()> {
+        let Origin { kind, table, row } = *origin;
+        let (min, max) = quantity;
+        let ty = if let Some(id) = self.types.get(kind) {
+            *id
+        } else {
+            let id = dictionary(self.db, "item_obtaining_types", kind)?;
+            self.types.insert(kind.to_owned(), id);
+            id
+        };
+        self.sources.execute(params![
             item, ty, table, row as i64, path, evidence, min, max, weight
-        ],
-    )?;
-    Ok(())
+        ])?;
+        Ok(())
+    }
 }
 fn id_field(table: &str) -> &str {
     match table {
         "Achievement" => "AchievementId",
         "Ascension" | "AscensionReward" => "DataId",
         _ => "ID",
+    }
+}
+
+struct RouteKeys<'a> {
+    batch: &'a BTreeMap<String, TableProbe>,
+    tables: BTreeMap<&'static str, BTreeSet<String>>,
+}
+impl RouteKeys<'_> {
+    fn contains(&mut self, table: &'static str, reference: &str) -> bool {
+        let batch = self.batch;
+        self.tables
+            .entry(table)
+            .or_insert_with(|| {
+                let mut keys = BTreeSet::new();
+                for row in rows(batch, table) {
+                    for field in [id_field(table), "Name", "Group"] {
+                        if let Some(n) = number(row, field) {
+                            keys.insert(n.to_string());
+                        } else if let Some(s) = string(&row[field]) {
+                            keys.insert(s.into());
+                        }
+                    }
+                }
+                keys
+            })
+            .contains(reference)
     }
 }
 fn target(kind: &str, path: &str, field: &str) -> Option<&'static str> {
@@ -158,8 +207,8 @@ fn target(kind: &str, path: &str, field: &str) -> Option<&'static str> {
     }
 }
 fn route_links(
-    db: &Connection,
-    keys: &BTreeMap<&str, BTreeSet<String>>,
+    writer: &mut Writer<'_>,
+    keys: &mut RouteKeys<'_>,
     item_row: (i64, usize),
     kind: &str,
     value: &Value,
@@ -194,30 +243,31 @@ fn route_links(
         // AchievementInfo mixes individual achievements and achievement groups.
         let table = if table == Some("Achievement")
             && kind == "AchievementInfo"
-            && !keys
-                .get("Achievement")
-                .is_some_and(|k| k.contains(&reference))
-            && keys
-                .get("AchievementGroup")
-                .is_some_and(|k| k.contains(&reference))
+            && !keys.contains("Achievement", &reference)
+            && keys.contains("AchievementGroup", &reference)
         {
             Some("AchievementGroup")
         } else {
             table
         };
-        let resolved = table
-            .and_then(|t| keys.get(t))
-            .is_some_and(|k| k.contains(&reference));
-        db.execute(
-            "INSERT INTO item_obtaining_routes VALUES(?1,?2,'ItemGetRoute',?3,?4,?5,?6,?7)",
-            params![item, kind, row as i64, path, table, reference, resolved],
-        )?;
+        let resolved = table.is_some_and(|t| keys.contains(t, &reference));
+        writer.routes.execute(params![
+            item, kind, row as i64, path, table, reference, resolved
+        ])?;
         return Ok(());
     }
     match value {
         Value::Array(a) => {
             for (i, v) in a.iter().enumerate() {
-                route_links(db, keys, item_row, kind, v, &format!("{path}/{i}"), field)?;
+                route_links(
+                    writer,
+                    keys,
+                    item_row,
+                    kind,
+                    v,
+                    &format!("{path}/{i}"),
+                    field,
+                )?;
             }
         }
         Value::Object(o) => {
@@ -227,7 +277,15 @@ fn route_links(
                 }
                 // Map wrappers don't replace the semantic field of a nested ID.
                 let next = if k == "Value" { field } else { k };
-                route_links(db, keys, item_row, kind, v, &format!("{path}/{k}"), next)?;
+                route_links(
+                    writer,
+                    keys,
+                    item_row,
+                    kind,
+                    v,
+                    &format!("{path}/{k}"),
+                    next,
+                )?;
             }
         }
         _ => (),
@@ -241,18 +299,11 @@ pub(super) fn write(db: &Connection, batch: &BTreeMap<String, TableProbe>) -> Re
         .filter_map(|r| Some((string(&r["Name"])?, number(r, "ID")?)))
         .collect();
     let ids: BTreeSet<i64> = names.values().copied().collect();
-    let mut keys: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    for (name, table) in batch {
-        for row in &table.layout.rows {
-            for field in [id_field(name), "Name", "Group"] {
-                if let Some(n) = number(row, field) {
-                    keys.entry(name).or_default().insert(n.to_string());
-                } else if let Some(s) = string(&row[field]) {
-                    keys.entry(name).or_default().insert(s.into());
-                }
-            }
-        }
-    }
+    let mut keys = RouteKeys {
+        batch,
+        tables: BTreeMap::new(),
+    };
+    let mut writer = Writer::new(db)?;
     for (position, row) in rows(batch, "ItemGetRoute").iter().enumerate() {
         let Some(item) = number(row, "ItemId").filter(|id| ids.contains(id)) else {
             continue;
@@ -268,8 +319,7 @@ pub(super) fn write(db: &Connection, batch: &BTreeMap<String, TableProbe>) -> Re
                     active(value)
                 };
                 if present {
-                    source(
-                        db,
+                    writer.source(
                         item,
                         &Origin {
                             kind,
@@ -282,7 +332,15 @@ pub(super) fn write(db: &Connection, batch: &BTreeMap<String, TableProbe>) -> Re
                         None,
                     )?;
                 }
-                route_links(db, &keys, (item, position), kind, value, kind, kind)?;
+                route_links(
+                    &mut writer,
+                    &mut keys,
+                    (item, position),
+                    kind,
+                    value,
+                    kind,
+                    kind,
+                )?;
             }
         }
     }
@@ -290,8 +348,7 @@ pub(super) fn write(db: &Connection, batch: &BTreeMap<String, TableProbe>) -> Re
         if let Some(item) = number(row, "ItemId").filter(|id| ids.contains(id)) {
             for field in ["Categories", "Infos"] {
                 if active(&row[field]) {
-                    source(
-                        db,
+                    writer.source(
                         item,
                         &Origin {
                             kind: "Manual",
@@ -307,10 +364,10 @@ pub(super) fn write(db: &Connection, batch: &BTreeMap<String, TableProbe>) -> Re
             }
         }
     }
-    outputs(db, batch, &names, &ids)?;
-    let count: i64 = db.query_row("SELECT COUNT(*) FROM item_obtaining_sources", [], |r| {
-        r.get(0)
-    })?;
+    outputs(&mut writer, batch, &names, &ids)?;
+    let count: i64 = db
+        .prepare_cached("SELECT COUNT(*) FROM item_obtaining_sources")?
+        .query_row([], |r| r.get(0))?;
     coverage(
         db,
         "items.obtaining",
@@ -328,7 +385,7 @@ struct Outputs<'a> {
     missing: usize,
 }
 fn output(
-    db: &Connection,
+    writer: &mut Writer<'_>,
     outputs: &mut Outputs<'_>,
     origin: &Origin<'_>,
     path: &str,
@@ -352,7 +409,7 @@ fn output(
                 .get("ItemProb")
                 .or_else(|| value.get("Prob"))
                 .map(Value::to_string);
-            source(db, item, origin, path, "output", (min, max), weight)?;
+            writer.source(item, origin, path, "output", (min, max), weight)?;
             outputs.matched += 1;
         } else {
             outputs.missing += 1;
@@ -363,7 +420,7 @@ fn output(
         Value::Array(a) => {
             for (i, v) in a.iter().enumerate() {
                 output(
-                    db,
+                    writer,
                     outputs,
                     origin,
                     &format!("{path}/{i}"),
@@ -386,7 +443,7 @@ fn output(
                         | "DarkItemReward"
                 ) {
                     output(
-                        db,
+                        writer,
                         outputs,
                         origin,
                         &format!("{path}/{k}"),
@@ -401,7 +458,7 @@ fn output(
     Ok(())
 }
 fn outputs(
-    db: &Connection,
+    writer: &mut Writer<'_>,
     batch: &BTreeMap<String, TableProbe>,
     names: &BTreeMap<&str, i64>,
     ids: &BTreeSet<i64>,
@@ -493,7 +550,7 @@ fn outputs(
                     _ => "",
                 };
                 output(
-                    db,
+                    writer,
                     &mut outputs,
                     &Origin {
                         kind,
@@ -511,7 +568,7 @@ fn outputs(
         matched, missing, ..
     } = outputs;
     coverage(
-        db,
+        writer.db,
         "items.obtaining.outputs",
         if missing == 0 { "verified" } else { "partial" },
         &format!(

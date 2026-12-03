@@ -188,6 +188,7 @@ pub(super) fn read_manifest(
 pub(super) fn write(
     p: &mut catalogue_projection::Projection<'_>,
     root: Option<&Path>,
+    control: &mut crate::game_data::reader::Control<'_>,
 ) -> Result<()> {
     let rows = catalogue_projection::rows(p.batch, SOURCE);
     if rows.is_empty() {
@@ -206,43 +207,56 @@ pub(super) fn write(
     {
         let object = text(r, "object_path")?;
         let id = world::stable(&[SOURCE, "texture", object]);
-        let data = read_bounded(
-            &safe_file(
-                root.ok_or_else(|| invalid("missing map image root"))?,
-                text(r, "file")?,
-            )?,
-            16 * 1024 * 1024,
+        control.check()?;
+        let data = control.measure(
+            "world.texture_read_verify",
+            Some(object),
+            1,
+            |_| -> Result<Vec<u8>> {
+                let data = read_bounded(
+                    &safe_file(
+                        root.ok_or_else(|| invalid("missing map image root"))?,
+                        text(r, "file")?,
+                    )?,
+                    16 * 1024 * 1024,
+                )?;
+                if hash(&data) != text(r, "sha256")? {
+                    return Err(invalid("map texture changed during import").into());
+                }
+                Ok(data)
+            },
         )?;
-        if hash(&data) != text(r, "sha256")? {
-            return Err(invalid("map texture changed during import").into());
-        }
         let reference = text(r, "reference")?;
-        let icon: i64 = p.db.query_row(
-            "SELECT COALESCE(MAX(id),0)+1 FROM catalogue_icons",
-            [],
-            |r| r.get(0),
+        control.measure(
+            "world.texture_insert",
+            Some(object),
+            data.len() as u64,
+            |_| -> Result<()> {
+                let icon: i64 =
+                    p.db.prepare_cached("SELECT COALESCE(MAX(id),0)+1 FROM catalogue_icons")?
+                        .query_row([], |r| r.get(0))?;
+                p.db.prepare_cached(
+                    "INSERT INTO catalogue_icons VALUES(?1,?2,?3,'image/png','available',?4)",
+                )?
+                .execute(params![icon, reference, data, text(r, "sha256")?])?;
+                p.db.prepare_cached("INSERT INTO world_map_textures VALUES(?1,?2,?3,?4,?5,?6,?7)")?
+                    .execute(params![
+                        id,
+                        p.build,
+                        object,
+                        number(r, "width"),
+                        number(r, "height"),
+                        text(r, "pixel_format")?,
+                        icon
+                    ])?;
+                p.db.prepare_cached(
+                    "INSERT INTO catalogue_entity_icons VALUES('world_map_textures',?1,?2)",
+                )?
+                .execute(params![id, icon])?;
+                p.source("world_map_textures", id, SOURCE, pos)?;
+                Ok(())
+            },
         )?;
-        p.db.execute(
-            "INSERT INTO catalogue_icons VALUES(?1,?2,?3,'image/png','available',?4)",
-            params![icon, reference, data, text(r, "sha256")?],
-        )?;
-        p.db.execute(
-            "INSERT INTO world_map_textures VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![
-                id,
-                p.build,
-                object,
-                number(r, "width"),
-                number(r, "height"),
-                text(r, "pixel_format")?,
-                icon
-            ],
-        )?;
-        p.db.execute(
-            "INSERT INTO catalogue_entity_icons VALUES('world_map_textures',?1,?2)",
-            params![id, icon],
-        )?;
-        p.source("world_map_textures", id, SOURCE, pos)?;
         textures.insert(reference, id);
     }
     for (pos, r) in rows
@@ -253,21 +267,18 @@ pub(super) fn write(
         let path = text(r, "source_path")?;
         let id = world::stable(&[SOURCE, "level", path]);
         let actors = array(r, "actors", LIMIT)?;
-        p.db.execute(
-            "INSERT INTO world_map_levels VALUES(?1,?2,?3,?4,?5)",
-            params![
+        p.db.prepare_cached("INSERT INTO world_map_levels VALUES(?1,?2,?3,?4,?5)")?
+            .execute(params![
                 id,
                 p.build,
                 path,
                 text(r, "payload_sha256")?,
                 actors.len() as i64
-            ],
-        )?;
+            ])?;
         p.source("world_map_levels", id, SOURCE, pos)?;
         for actor in actors {
-            p.db.execute(
-                "INSERT INTO world_map_sectors VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                params![
+            p.db.prepare_cached("INSERT INTO world_map_sectors VALUES(?1,?2,?3,?4,?5,?6,?7)")?
+                .execute(params![
                     id,
                     text(actor, "name")?,
                     text(actor, "actor_class")?,
@@ -275,8 +286,7 @@ pub(super) fn write(
                     number(actor, "sector_y"),
                     text(actor, "index_state")?,
                     textures[text(actor, "texture_reference")?]
-                ],
-            )?;
+                ])?;
         }
         // Discovery candidate only; no proof of coordinate/unit equivalence.
         let key = Path::new(path)
@@ -287,7 +297,7 @@ pub(super) fn write(
                     .or_else(|| s.strip_prefix("SharedMap_"))
             });
         if let Some(key) = key {
-            p.db.execute("INSERT INTO world_map_level_candidates SELECT id,?1,'candidate' FROM world_map_assets WHERE source_path=?2 AND kind='WorldMap'",params![id,format!("WorldMap/{key}.bin")])?;
+            p.db.prepare_cached("INSERT INTO world_map_level_candidates SELECT id,?1,'candidate' FROM world_map_assets WHERE source_path=?2 AND kind='WorldMap'")?.execute(params![id,format!("WorldMap/{key}.bin")])?;
         }
     }
     let errors = rows
@@ -295,12 +305,12 @@ pub(super) fn write(
         .filter(|r| r["kind"] == "error" || r["kind"] == "texture_error")
         .count();
     let levels = rows.iter().filter(|r| r["kind"] == "level").count();
-    let unresolved: i64 = p.db.query_row(
-        "SELECT count(*) FROM world_map_sectors WHERE index_state='inherited_unresolved'",
-        [],
-        |r| r.get(0),
-    )?;
-    let unmatched:i64=p.db.query_row("SELECT count(*) FROM world_map_layouts l WHERE NOT EXISTS(SELECT 1 FROM world_map_level_candidates c WHERE c.map_asset_id=l.map_asset_id)",[],|r|r.get(0))?;
+    let unresolved: i64 =
+        p.db.prepare_cached(
+            "SELECT count(*) FROM world_map_sectors WHERE index_state='inherited_unresolved'",
+        )?
+        .query_row([], |r| r.get(0))?;
+    let unmatched:i64=p.db.prepare_cached("SELECT count(*) FROM world_map_layouts l WHERE NOT EXISTS(SELECT 1 FROM world_map_level_candidates c WHERE c.map_asset_id=l.map_asset_id)")?.query_row([],|r|r.get(0))?;
     coverage(
         p.db,
         "world.images.associations",
@@ -416,7 +426,15 @@ mod tests {
             entries: BTreeMap::new(),
         };
         let mut p = catalogue_projection::Projection::new(&db, &batch, &loc, &loc, 1);
-        write(&mut p, Some(&root)).unwrap();
+        write(
+            &mut p,
+            Some(&root),
+            &mut crate::game_data::reader::Control::new(
+                &std::sync::atomic::AtomicBool::new(false),
+                &mut |_| {},
+            ),
+        )
+        .unwrap();
         assert_eq!(
             db.query_row("SELECT count(*) FROM world_map_textures", [], |r| r
                 .get::<_, i64>(0))

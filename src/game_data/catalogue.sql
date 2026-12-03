@@ -4,13 +4,15 @@ CREATE TABLE catalogue_manifest(
  steam_manifest_sha256 TEXT NOT NULL,mapping_sha256 TEXT NOT NULL,reader_version TEXT NOT NULL,reader_revision TEXT NOT NULL,
  region TEXT,region_state TEXT NOT NULL CHECK(region_state IN('verified','unknown'))
 );
+-- Keep the key index separate from large payloads: foreign-key probes must
+-- not traverse a WITHOUT ROWID tree containing compressed source BLOBs.
 CREATE TABLE catalogue_sources(
- name TEXT PRIMARY KEY, build_id SMALLINT NOT NULL REFERENCES client_version(id),
+ name TEXT PRIMARY KEY NOT NULL, build_id SMALLINT NOT NULL REFERENCES client_version(id),
  mapping_sha256 TEXT NOT NULL,payload_sha256 TEXT NOT NULL,row_struct TEXT NOT NULL,
  compatibility_verified BOOLEAN NOT NULL CHECK(compatibility_verified IN(0,1)),
  state TEXT NOT NULL CHECK(state IN('decoded','retained')),
  row_count INTEGER NOT NULL,decoded_lz4 BLOB NOT NULL
-) WITHOUT ROWID;
+);
 CREATE TABLE catalogue_coverage(
  subject TEXT PRIMARY KEY,state TEXT NOT NULL CHECK(state IN('verified','uninterpreted','not_found','not_researched','failed','partial')),
  diagnostic TEXT NOT NULL

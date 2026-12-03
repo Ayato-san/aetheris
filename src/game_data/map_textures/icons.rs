@@ -111,6 +111,8 @@ struct Images<'a> {
     results: BTreeMap<String, Value>,
     sprites: BTreeMap<String, Value>,
     atlases: BTreeMap<String, (image::RgbaImage, u32, u32)>,
+    atlas_imports: Option<BTreeMap<(u64, ExportKey), String>>,
+    atlas_import_hits: u64,
     atlas_bytes: usize,
     written_bytes: usize,
 }
@@ -151,7 +153,11 @@ impl Images<'_> {
                     continue;
                 }
                 let object = format!("{}.{}", package.name, export.name);
-                if let Ok(metadata) = self.image(&object) {
+                if let Ok(metadata) =
+                    control.measure("images.direct_skill", Some(&reference), 1, |control| {
+                        self.image(&object, control)
+                    })
+                {
                     let png = fs::read(
                         self.extractor
                             .output
@@ -183,13 +189,15 @@ impl Images<'_> {
         Ok(metadata)
     }
 
-    fn image(&mut self, object: &str) -> io::Result<Value> {
+    fn image(&mut self, object: &str, control: &mut Control<'_>) -> io::Result<Value> {
         let key = object.to_lowercase();
         if let Some(image) = self.objects.get(&key) {
             return Ok(image.clone());
         }
         let (path, name) = object_package(object)?;
-        let (owner, p) = load(self.extractor.provider, &path)?;
+        let (owner, p) = control.measure("texture.read_package", Some(object), 1, |_| {
+            load(self.extractor.provider, &path)
+        })?;
         let export = p
             .exports
             .iter()
@@ -201,7 +209,7 @@ impl Images<'_> {
             .object_name(owner, &p, export.class)?;
         let image = match class.as_str() {
             "Texture2D" => {
-                let internal = self.extractor.texture(owner, &p, export)?;
+                let internal = self.extractor.texture(owner, &p, export, control)?;
                 let data = self.extractor.images[&internal].clone();
                 let package_reference = p
                     .name
@@ -226,14 +234,20 @@ impl Images<'_> {
                 self.extractor.images.get_mut(&internal).unwrap()["file"] = result["file"].clone();
                 result
             }
-            "PaperSprite" => self.sprite(owner, &p, export)?,
+            "PaperSprite" => self.sprite(owner, &p, export, control)?,
             _ => return Err(invalid(format!("unsupported image export {class}"))),
         };
         self.objects.insert(key, image.clone());
         Ok(image)
     }
 
-    fn sprite(&mut self, owner: u64, p: &Package, export: &Export) -> io::Result<Value> {
+    fn sprite(
+        &mut self,
+        owner: u64,
+        p: &Package,
+        export: &Export,
+        control: &mut Control<'_>,
+    ) -> io::Result<Value> {
         let fields =
             self.extractor
                 .context(p)
@@ -244,55 +258,89 @@ impl Images<'_> {
             .and_then(|n| i32::try_from(n).ok())
             .filter(|n| *n != 0)
             .ok_or_else(|| invalid("missing baked sprite texture"))?;
-        let (atlas_owner, atlas, index) =
-            self.extractor
-                .provider
-                .imported(owner, p, p.reference(texture)?)?;
-        let atlas_export = &atlas.exports[index];
-        if self
+        let identity = self
             .extractor
             .provider
-            .object_name(atlas_owner, &atlas, atlas_export.class)?
-            != "Texture2D"
-        {
-            return Err(invalid("sprite atlas is not a Texture2D"));
-        }
-        let atlas_object = format!("{}.{}", atlas.name, atlas_export.name);
-        if !self.atlases.contains_key(&atlas_object) {
-            let metadata = self.image(&atlas_object)?;
-            let png = fs::read(
+            .import_identity(owner, p, p.reference(texture)?)?;
+        let cached = self
+            .atlas_imports
+            .as_ref()
+            .and_then(|imports| imports.get(&identity))
+            .cloned();
+        let atlas_object = if let Some(object) = cached {
+            self.atlas_import_hits += 1;
+            object
+        } else {
+            let (atlas_owner, atlas, index) =
                 self.extractor
-                    .output
-                    .join(metadata["file"].as_str().unwrap()),
-            )?;
-            let image = image::load_from_memory(&png)
-                .map_err(io::Error::other)?
-                .into_rgba8();
-            let size = image.as_raw().len();
-            if self.atlases.len() >= 16 || self.atlas_bytes.saturating_add(size) > 64 * 1024 * 1024
+                    .provider
+                    .imported(owner, p, p.reference(texture)?)?;
+            let atlas_export = &atlas.exports[index];
+            if self
+                .extractor
+                .provider
+                .object_name(atlas_owner, &atlas, atlas_export.class)?
+                != "Texture2D"
             {
-                self.atlases.clear();
-                self.atlas_bytes = 0;
+                return Err(invalid("sprite atlas is not a Texture2D"));
             }
-            let properties = self.extractor.context(&atlas).object(
-                &mut atlas.body(atlas_export),
-                "Texture2D",
-                atlas_export.flags,
-            )?;
-            let imported = properties.get("ImportedSize").and_then(Value::as_array);
-            let w = imported
-                .and_then(|a| a.first())
-                .and_then(Value::as_u64)
-                .filter(|n| *n > 0 && *n <= 4096)
-                .map_or(image.width(), |n| n as u32);
-            let h = imported
-                .and_then(|a| a.get(1))
-                .and_then(Value::as_u64)
-                .filter(|n| *n > 0 && *n <= 4096)
-                .map_or(image.height(), |n| n as u32);
-            self.atlas_bytes += size;
-            self.atlases.insert(atlas_object.clone(), (image, w, h));
-        }
+            let atlas_object = format!("{}.{}", atlas.name, atlas_export.name);
+            if !self.atlases.contains_key(&atlas_object) {
+                let metadata = self.image(&atlas_object, control)?;
+                let png = fs::read(
+                    self.extractor
+                        .output
+                        .join(metadata["file"].as_str().unwrap()),
+                )?;
+                let image = control.measure(
+                    "sprite.decode_atlas_png",
+                    Some(&atlas_object),
+                    png.len() as u64,
+                    |_| {
+                        image::load_from_memory(&png)
+                            .map_err(io::Error::other)
+                            .map(|image| image.into_rgba8())
+                    },
+                )?;
+                let size = image.as_raw().len();
+                if self.atlases.len() >= 16
+                    || self.atlas_bytes.saturating_add(size) > 64 * 1024 * 1024
+                {
+                    self.atlases.clear();
+                    if let Some(imports) = &mut self.atlas_imports {
+                        imports.clear();
+                    }
+                    self.atlas_bytes = 0;
+                }
+                let properties = self.extractor.context(&atlas).object(
+                    &mut atlas.body(atlas_export),
+                    "Texture2D",
+                    atlas_export.flags,
+                )?;
+                let imported = properties.get("ImportedSize").and_then(Value::as_array);
+                let w = imported
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_u64)
+                    .filter(|n| *n > 0 && *n <= 4096)
+                    .map_or(image.width(), |n| n as u32);
+                let h = imported
+                    .and_then(|a| a.get(1))
+                    .and_then(Value::as_u64)
+                    .filter(|n| *n > 0 && *n <= 4096)
+                    .map_or(image.height(), |n| n as u32);
+                self.atlas_bytes += size;
+                self.atlases.insert(atlas_object.clone(), (image, w, h));
+            }
+            // A cooked export identity is shared across the sprites importing it.
+            // Keep it only as long as its decoded atlas remains in the bounded cache.
+            if let Some(imports) = &mut self.atlas_imports {
+                if imports.len() >= 32 {
+                    imports.clear();
+                }
+                imports.insert(identity, atlas_object.clone());
+            }
+            atlas_object
+        };
         let (atlas, imported_w, imported_h) = &self.atlases[&atlas_object];
         let pair = |name: &str, i: usize| {
             fields
@@ -345,9 +393,16 @@ impl Images<'_> {
             cropped
         };
         let mut png = std::io::Cursor::new(Vec::new());
-        cropped
-            .write_to(&mut png, image::ImageFormat::Png)
-            .map_err(io::Error::other)?;
+        control.measure(
+            "sprite.encode_png",
+            Some(&atlas_object),
+            u64::from(w) * u64::from(h),
+            |_| {
+                cropped
+                    .write_to(&mut png, image::ImageFormat::Png)
+                    .map_err(io::Error::other)
+            },
+        )?;
         let package = p
             .name
             .strip_prefix("/Game/UI/Resource/Sprite/")
@@ -391,6 +446,16 @@ pub fn extract(
     output: &Path,
     control: &mut Control<'_>,
 ) -> io::Result<Value> {
+    extract_with_atlas_cache(paks, mapping, key, output, control, true)
+}
+fn extract_with_atlas_cache(
+    paks: &Path,
+    mapping: &Path,
+    key: [u8; 32],
+    output: &Path,
+    control: &mut Control<'_>,
+    cache_atlas_imports: bool,
+) -> io::Result<Value> {
     let root = paks.canonicalize()?;
     let parent = output
         .parent()
@@ -404,8 +469,13 @@ pub fn extract(
     let bytes = input(mapping)?;
     let mapping = Mapping::parse(&bytes)?;
     control.emit(Phase::Images, 0, 0, Some("Ouverture des archives d’images"))?;
-    let provider = Provider::open(&root, key)?;
-    let bindings = bindings(&provider, &mapping)?;
+    super::png::record_policy(control);
+    let provider = control.measure("images.mount_archives", None, 1, |_| {
+        Provider::open(&root, key)
+    })?;
+    let bindings = control.measure("images.read_bindings", None, 1, |_| {
+        bindings(&provider, &mapping)
+    })?;
     fs::create_dir(output)?;
     let mut images = Images {
         extractor: Extractor {
@@ -420,6 +490,8 @@ pub fn extract(
         results: BTreeMap::new(),
         sprites: BTreeMap::new(),
         atlases: BTreeMap::new(),
+        atlas_imports: cache_atlas_imports.then(BTreeMap::new),
+        atlas_import_hits: 0,
         atlas_bytes: 0,
         written_bytes: 0,
     };
@@ -438,7 +510,9 @@ pub fn extract(
             bindings.len(),
             Some(&format!("Icônes · {} / {}", binding.table, binding.key)),
         )?;
-        let result = images.image(&binding.object);
+        let result = control.measure("images.binding", Some(&binding.key), 1, |control| {
+            images.image(&binding.object, control)
+        });
         let wanted =
             binding.table != "UI_ImageTable_Composite" || binding.key.starts_with("Currency_");
         match result {
@@ -488,15 +562,20 @@ pub fn extract(
             paths.len(),
             Some(&format!("Sprites · {path}")),
         )?;
-        let result = (|| -> io::Result<()> {
-            let (owner, p) = load(&provider, path)?;
-            for export in &p.exports {
-                if provider.object_name(owner, &p, export.class)? == "PaperSprite" {
-                    images.image(&format!("{}.{}", p.name, export.name))?;
+        let result = control.measure(
+            "images.sprite_package",
+            Some(path),
+            1,
+            |control| -> io::Result<()> {
+                let (owner, p) = load(&provider, path)?;
+                for export in &p.exports {
+                    if provider.object_name(owner, &p, export.class)? == "PaperSprite" {
+                        images.image(&format!("{}.{}", p.name, export.name), control)?;
+                    }
                 }
-            }
-            Ok(())
-        })();
+                Ok(())
+            },
+        );
         if let Err(error) = result {
             errors.push(json!({"path":path,"error":error.to_string()}));
         }
@@ -518,7 +597,11 @@ pub fn extract(
                 14,
                 Some(&format!("Fonds d’items · {prefix}{grade}")),
             )?;
-            if let Err(error) = images.image(&format!("/Game/{reference}.{prefix}{grade}")) {
+            if let Err(error) =
+                control.measure("images.item_background", Some(&reference), 1, |control| {
+                    images.image(&format!("/Game/{reference}.{prefix}{grade}"), control)
+                })
+            {
                 images.results.insert(
                     reference.clone(),
                     json!({"reference":reference,"state":"error","error":error.to_string()}),
@@ -535,6 +618,7 @@ pub fn extract(
         fs::remove_dir_all(temporary)?;
     }
     let mapping_hash = hash(&bytes);
+    control.metrics("images.atlas_imports", json!({"enabled":cache_atlas_imports,"hits":images.atlas_import_hits,"maximum_entries":32,"decoded_cache_entries":16,"decoded_cache_bytes":64*1024*1024}));
     let results = images.results.values().collect::<Vec<_>>();
     let available = results.iter().filter(|r| r["state"] == "available").count();
     fs::write(output.join("extraction.json"),serde_json::to_vec_pretty(&json!({"mapping_sha256":mapping_hash,"requested":results.len(),"exported":available,"results":results,"errors":errors})).map_err(io::Error::other)?)?;
@@ -555,6 +639,127 @@ pub fn extract(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires AETHERIS_TEST_CLIENT; extracts icons and sprites twice into disposable directories and compares every file with and without atlas import reuse"]
+    fn real_atlas_import_cache_preserves_images() {
+        fn snapshot(root: &Path) -> BTreeMap<PathBuf, (u64, String)> {
+            fn visit(root: &Path, path: &Path, result: &mut BTreeMap<PathBuf, (u64, String)>) {
+                for entry in fs::read_dir(path).unwrap() {
+                    let entry = entry.unwrap();
+                    if entry.file_type().unwrap().is_dir() {
+                        visit(root, &entry.path(), result);
+                    } else {
+                        let mut file = fs::File::open(entry.path()).unwrap();
+                        let mut hash = Sha256::new();
+                        let mut buffer = [0; 65536];
+                        loop {
+                            let size = file.read(&mut buffer).unwrap();
+                            if size == 0 {
+                                break;
+                            }
+                            hash.update(&buffer[..size]);
+                        }
+                        result.insert(
+                            entry.path().strip_prefix(root).unwrap().to_owned(),
+                            (
+                                entry.metadata().unwrap().len(),
+                                hex::encode(hash.finalize()),
+                            ),
+                        );
+                    }
+                }
+            }
+            let mut result = BTreeMap::new();
+            visit(root, root, &mut result);
+            result
+        }
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::System::Threading::{
+                GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
+            };
+            assert_ne!(
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST),
+                0
+            );
+        }
+        let client = PathBuf::from(std::env::var_os("AETHERIS_TEST_CLIENT").unwrap());
+        let mut random = [0; 16];
+        getrandom::fill(&mut random).unwrap();
+        let temporary = WorkDirectory(
+            std::env::temp_dir().join(format!("aetheris-sprite-bench-{}", hex::encode(random))),
+        );
+        fs::create_dir(&temporary.0).unwrap();
+        let output = temporary.0.join("images");
+        let material = include_bytes!("../../../resources/game-data/steam-26581260.reader");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut baseline = None;
+        for cache in [false, true] {
+            let mut last = std::time::Instant::now();
+            let mut progress = |p: crate::game_data::reader::Progress| {
+                if last.elapsed().as_secs() >= 10 {
+                    eprintln!(
+                        "Sprite atlas_cache={cache}: {}/{} · {}",
+                        p.completed,
+                        p.total,
+                        p.path.as_deref().unwrap_or("")
+                    );
+                    last = std::time::Instant::now();
+                }
+            };
+            let mut sprites_us = 0;
+            let mut hits = 0;
+            let mut timing = |e: crate::game_data::timing::Event| {
+                if e.block == "images.atlas_imports"
+                    && let Some(details) = &e.details
+                {
+                    hits = details["hits"].as_u64().unwrap();
+                }
+                if e.block == "images.sprite_package" && e.event == "block_finished" {
+                    sprites_us += e.duration_us.unwrap();
+                }
+            };
+            let started = std::time::Instant::now();
+            let summary = extract_with_atlas_cache(
+                &client.join("Aion2/Content/Paks"),
+                Path::new("resources/game-data/steam-26581260.usmap"),
+                material[..32].try_into().unwrap(),
+                &output,
+                &mut Control::new(&cancel, &mut progress).with_timing(&mut timing),
+                cache,
+            )
+            .unwrap();
+            eprintln!(
+                "Sprite atlas_cache={cache}: total {:.6}s, sprite stage {:.6}s, summary {summary}",
+                started.elapsed().as_secs_f64(),
+                sprites_us as f64 / 1e6
+            );
+            assert!(summary["sprites"].as_u64().unwrap() > 1000);
+            eprintln!("Atlas reuse hits: {hits}");
+            if cache {
+                assert!(hits > 1000);
+            } else {
+                assert_eq!(hits, 0);
+            }
+            let files = snapshot(&output);
+            if let Some((expected_summary, expected_files)) = &baseline {
+                assert_eq!(&summary, expected_summary);
+                assert_eq!(
+                    &files, expected_files,
+                    "PNG bytes, metadata, aliases or error order changed"
+                );
+                eprintln!(
+                    "Verified {} identical files with and without atlas import reuse",
+                    files.len()
+                );
+            } else {
+                baseline = Some((summary, files));
+            }
+            fs::remove_dir_all(&output).unwrap();
+        }
+    }
+
     #[test]
     fn image_references_reject_windows_and_unix_traversal() {
         for path in [
@@ -608,6 +813,8 @@ mod tests {
             results: BTreeMap::new(),
             sprites: BTreeMap::new(),
             atlases: BTreeMap::new(),
+            atlas_imports: Some(BTreeMap::new()),
+            atlas_import_hits: 0,
             atlas_bytes: 0,
             written_bytes: 0,
         };
@@ -659,6 +866,8 @@ mod tests {
             results: BTreeMap::new(),
             sprites: BTreeMap::new(),
             atlases: BTreeMap::new(),
+            atlas_imports: Some(BTreeMap::new()),
+            atlas_import_hits: 0,
             atlas_bytes: 0,
             written_bytes: 0,
         };
@@ -668,7 +877,12 @@ mod tests {
             "/Game/UI/Resource/Texture/ETC/UT_ItemTooltipGrade_Rare.UT_ItemTooltipGrade_Rare",
             "/Game/UI/Resource/Texture/ETC/UT_SlotGrade_Rare.UT_SlotGrade_Rare",
         ] {
-            let image = images.image(object).unwrap();
+            let image = images
+                .image(
+                    object,
+                    &mut Control::new(&std::sync::atomic::AtomicBool::new(false), &mut |_| {}),
+                )
+                .unwrap();
             eprintln!("{object}: {}x{}", image["width"], image["height"]);
             if let Some(reference) = std::env::var_os("AETHERIS_IMAGE_REFERENCE") {
                 let file = format!("{}.png", image["reference"].as_str().unwrap());

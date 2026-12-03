@@ -1,6 +1,102 @@
 use super::*;
 use serde_json::json;
 
+macro_rules! control {
+    () => {
+        crate::game_data::reader::Control::new(
+            &std::sync::atomic::AtomicBool::new(false),
+            &mut |_| {},
+        )
+    };
+}
+
+fn compaction_fixture() -> Temporary {
+    let mut random = [0; 16];
+    getrandom::fill(&mut random).unwrap();
+    let root =
+        Temporary(std::env::temp_dir().join(format!("aetheris-compact-{}", hex::encode(random))));
+    fs::create_dir(&root.0).unwrap();
+    root
+}
+
+#[test]
+fn compaction_requires_substantial_whole_free_pages() {
+    let page = 4096;
+    let minimum = 32 * 1024 * 1024 / page;
+    assert!(!should_compact(100_000, 0, page));
+    assert!(!should_compact(minimum, minimum - 1, page));
+    assert!(!should_compact(minimum * 10 + 1, minimum, page));
+    assert!(should_compact(minimum * 10, minimum, page));
+    let limit_pages = CATALOGUE_LIMIT as u64 / page;
+    assert!(!should_compact(limit_pages, 0, page));
+    assert!(should_compact(limit_pages + 1, 0, page));
+}
+
+#[test]
+fn fresh_catalogue_skips_rewriting_live_blobs_and_records_sizes() {
+    let root = compaction_fixture();
+    let path = root.0.join("catalogue.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE images(id INTEGER PRIMARY KEY,data BLOB); INSERT INTO images VALUES(1,zeroblob(1048576));").unwrap();
+    let original = fs::read(&path).unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut events = Vec::new();
+    compact(
+        &db,
+        &mut crate::game_data::reader::Control::new(&cancel, &mut |_| {})
+            .with_timing(&mut |e| events.push(e)),
+    )
+    .unwrap();
+    assert_eq!(fs::read(path).unwrap(), original);
+    assert!(!events.iter().any(|e| e.block == "catalogue.vacuum"));
+    let metrics = events
+        .iter()
+        .rev()
+        .find_map(|e| e.details.as_ref())
+        .unwrap();
+    assert_eq!(metrics["performed"], false);
+    assert_eq!(metrics["reclaimed_bytes"], 0);
+    assert_eq!(metrics["before_bytes"], original.len() as u64);
+    assert_eq!(metrics["after_bytes"], original.len() as u64);
+}
+
+#[test]
+fn fragmented_catalogue_reclaims_space_and_preserves_rows_and_relations() {
+    let root = compaction_fixture();
+    let path = root.0.join("catalogue.sqlite");
+    let mut db = Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE images(id INTEGER PRIMARY KEY,data BLOB); CREATE TABLE links(image INTEGER REFERENCES images(id));").unwrap();
+    let tx = db.transaction().unwrap();
+    for id in 0..64 {
+        tx.execute("INSERT INTO images VALUES(?1,zeroblob(1048576))", [id])
+            .unwrap();
+    }
+    tx.execute_batch("INSERT INTO links VALUES(0); DELETE FROM images WHERE id>=16;")
+        .unwrap();
+    tx.commit().unwrap();
+    let before = fs::metadata(&path).unwrap().len();
+    compact(&db, &mut control!()).unwrap();
+    assert!(before - fs::metadata(&path).unwrap().len() >= 32 * 1024 * 1024);
+    assert_eq!(
+        db.query_row("SELECT count(*),sum(length(data)) FROM images", [], |r| Ok(
+            (r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)
+        ))
+        .unwrap(),
+        (16, 16 * 1024 * 1024)
+    );
+    assert_eq!(
+        db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "ok"
+    );
+    assert!(
+        !db.prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
+}
+
 pub(super) fn batch(items: Vec<Value>) -> BTreeMap<String, TableProbe> {
     let mut all = BTreeMap::new();
     for (name, structure) in skills::TABLES
@@ -344,7 +440,27 @@ pub(super) fn project_with(
     retained: &BTreeSet<String>,
     localized: Option<&Localization>,
 ) -> (Connection, Summary) {
+    project_with_capacity(
+        batch,
+        old,
+        build,
+        locale,
+        retained,
+        localized,
+        STATEMENT_CACHE_CAPACITY,
+    )
+}
+fn project_with_capacity(
+    batch: &BTreeMap<String, TableProbe>,
+    old: Option<&Connection>,
+    build: &str,
+    locale: &str,
+    retained: &BTreeSet<String>,
+    localized: Option<&Localization>,
+    capacity: usize,
+) -> (Connection, Summary) {
     let mut db = Connection::open_in_memory().unwrap();
+    db.set_prepared_statement_cache_capacity(capacity);
     db.execute_batch(include_str!("items.sql")).unwrap();
     db.execute_batch("PRAGMA foreign_keys=OFF;
  INSERT INTO item_families VALUES(1,'Equip'); INSERT INTO item_categories VALUES(1,1,'Greatsword');
@@ -400,12 +516,12 @@ pub(super) fn project_with(
         .unwrap();
     }
     loot_changes::prepare(&tx, old, batch, 1).unwrap();
-    projection::write(&tx, batch, &l10n, localized, None).unwrap();
+    projection::write(&tx, batch, &l10n, localized, None, &mut control!()).unwrap();
     crafting_quests::write(&tx, batch, &l10n, localized, 1).unwrap();
     achievements::write(&tx, batch, &l10n, localized, 1, None).unwrap();
     companions::write(&tx, batch, &l10n, localized, 1, None).unwrap();
     daevanion::write(&tx, batch, &l10n, localized, 1, None).unwrap();
-    world::write(&tx, batch, &l10n, localized, 1, None).unwrap();
+    world::write(&tx, batch, &l10n, localized, 1, None, &mut control!()).unwrap();
     let mut summary = Summary::default();
     changes::record(
         &tx,
@@ -417,6 +533,7 @@ pub(super) fn project_with(
         &mut summary,
         &l10n,
         localized,
+        &mut control!(),
     )
     .unwrap();
     tx.commit().unwrap();
@@ -453,7 +570,7 @@ fn rarity_dictionary_uses_client_english_names_and_keeps_the_original_source() {
         entries: BTreeMap::from([("item_name".into(), "Épique".into())]),
     };
     db.execute_batch("DELETE FROM catalogue_labels; DELETE FROM item_details; DELETE FROM item_false_flags; DELETE FROM catalogue_entity_icons; DELETE FROM catalogue_texts;").unwrap();
-    projection::write(&db, &data, &en, &loc, None).unwrap();
+    projection::write(&db, &data, &en, &loc, None, &mut control!()).unwrap();
     let rarity: (String, String) = db
         .query_row("SELECT rarity,rarity_source FROM rarities", [], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -682,7 +799,7 @@ fn stat_dictionary_uses_client_localization_in_both_languages() {
             "Précision".into(),
         )]),
     };
-    projection::write(&db, &BTreeMap::new(), &en, &loc, None).unwrap();
+    projection::write(&db, &BTreeMap::new(), &en, &loc, None, &mut control!()).unwrap();
     let names: (String, String) = db
         .query_row(
             "SELECT name_en,name_localized FROM stats WHERE id=1",
@@ -914,7 +1031,16 @@ fn item_relation_projection_names_sources_and_separates_consumed_materials_and_c
     chest["$variant"] = json!({"UseEffect":"EItemUseEffect::RewardBox","UseEffectValues":["box"]});
     let mut currency = item(5);
     currency["$variant"] = json!({"CurrencyCategory":"ECurrencyCategory::Gold"});
-    let mut data = batch(vec![item(1), item(2), chest, item(4), currency]);
+    let mut second_chest = item(6);
+    second_chest["$variant"] = chest["$variant"].clone();
+    let mut data = batch(vec![
+        item(1),
+        item(2),
+        chest,
+        item(4),
+        currency,
+        second_chest,
+    ]);
     add(
         &mut data,
         "NpcData",
@@ -984,16 +1110,25 @@ fn item_relation_projection_names_sources_and_separates_consumed_materials_and_c
         .unwrap(),
         150
     );
-    assert_eq!(
-        db.query_row(
-            "SELECT related_item_id FROM item_relations WHERE item_id=3 AND direction='use'",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        1
-    );
-    assert_eq!(db.query_row("SELECT related_item_id FROM item_relations WHERE item_id=1 AND source_name='BoxReward'",[],|r|r.get::<_,i64>(0)).unwrap(),3);
+    for owner in [3, 6] {
+        assert_eq!(
+            db.query_row(
+                "SELECT related_item_id FROM item_relations WHERE item_id=?1 AND direction='use'",
+                [owner],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+    }
+    let owners = db
+        .prepare("SELECT related_item_id FROM item_relations WHERE item_id=1 AND source_name='BoxReward' ORDER BY related_item_id")
+        .unwrap()
+        .query_map([], |r| r.get::<_, i64>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(owners, [3, 6]);
     assert_eq!(db.query_row("SELECT probability_percent FROM item_relations WHERE item_id=1 AND source_name='NpcLoot'",[],|r|r.get::<_,Option<f64>>(0)).unwrap(),None);
 }
 
@@ -1576,7 +1711,7 @@ fn integrity_progress_distinguishes_structural_checks_from_foreign_key_failures(
     )
     .unwrap_err();
     assert!(error.to_string().contains("foreign keys"));
-    assert_eq!(events.len(), 2);
+    assert_eq!(events.len(), 3);
     assert!(
         events
             .iter()
@@ -1586,4 +1721,422 @@ fn integrity_progress_distinguishes_structural_checks_from_foreign_key_failures(
     assert_eq!(events[1].path.as_deref(), Some("catalogue foreign keys"));
     assert_eq!(events[0].completed, 12);
     assert_eq!(events[1].completed, 13);
+    assert_eq!(
+        events[2].path.as_deref(),
+        Some("Clés étrangères · child (1/1)")
+    );
+}
+
+#[test]
+fn blob_parent_keys_use_small_indexes_during_foreign_key_checks() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("items.sql")).unwrap();
+    db.execute_batch(include_str!("catalogue.sql")).unwrap();
+    db.execute_batch(include_str!("catalogue_projection.sql"))
+        .unwrap();
+    // Neither parent key lookup should traverse the large BLOB-bearing tree.
+    // A compact unique key index is also required when all payloads are absent.
+    for (parent, child) in [
+        ("catalogue_sources", "catalogue_entity_sources"),
+        ("catalogue_icons", "ui_sprites"),
+    ] {
+        let root: i64 = db
+            .query_row(
+                "SELECT rootpage FROM sqlite_schema WHERE type='table' AND name=?1",
+                [parent],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let key_root: i64 = db.query_row("SELECT s.rootpage FROM pragma_index_list(?1) i JOIN sqlite_schema s ON s.name=i.name WHERE i.origin='pk'", [parent], |r| r.get(0)).unwrap();
+        assert_ne!(
+            root, key_root,
+            "{parent} stores large payloads beside lookup keys"
+        );
+        let opened = db
+            .prepare(&format!("EXPLAIN PRAGMA foreign_key_check({child})"))
+            .unwrap()
+            .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            opened
+                .iter()
+                .any(|(op, page)| op == "OpenRead" && *page == key_root),
+            "{child} does not use {parent}'s key index"
+        );
+        assert!(
+            !opened
+                .iter()
+                .any(|(op, page)| op == "OpenRead" && *page == root),
+            "{child} reads {parent}'s BLOB tree"
+        );
+    }
+}
+
+#[test]
+fn foreign_key_checks_can_be_cancelled_between_tables() {
+    use crate::game_data::reader::Control;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE parent(id INTEGER PRIMARY KEY); CREATE TABLE child(parent_id INTEGER REFERENCES parent(id));").unwrap();
+    let cancelled = AtomicBool::new(false);
+    let mut progress = |p: crate::game_data::reader::Progress| {
+        if p.path.as_deref().is_some_and(|s| s.contains("child (1/1)")) {
+            cancelled.store(true, Ordering::Release);
+        }
+    };
+    let error = integrity(&db, &mut Control::new(&cancelled, &mut progress), false).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::Interrupted
+    );
+}
+
+#[test]
+fn previous_blob_layout_is_checked_without_modifying_the_published_file() {
+    use crate::game_data::reader::Control;
+    use std::sync::atomic::AtomicBool;
+    let root = std::env::temp_dir().join(format!(
+        "aetheris-fk-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let path = root.join("previous.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE catalogue_sources(name TEXT PRIMARY KEY,payload BLOB) WITHOUT ROWID; CREATE TABLE child(source TEXT REFERENCES catalogue_sources(name)); INSERT INTO catalogue_sources VALUES('source',zeroblob(1048576)); INSERT INTO child VALUES('source');").unwrap();
+    drop(db);
+    let original = fs::read(&path).unwrap();
+    let db =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let cancel = AtomicBool::new(false);
+    previous_integrity(&db, &original, &mut Control::new(&cancel, &mut |_| {})).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    drop(db);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn statement_cache_preserves_all_projected_values_and_change_tracking() {
+    fn snapshot(db: &Connection) -> BTreeMap<String, Vec<Vec<rusqlite::types::Value>>> {
+        let tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+            .unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        tables
+            .into_iter()
+            .map(|name| {
+                let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+                let statement = db.prepare(&format!("SELECT * FROM {quoted}")).unwrap();
+                let columns = statement.column_count();
+                let order = (1..=columns)
+                    .map(|i| i.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                drop(statement);
+                let mut statement = db
+                    .prepare(&format!("SELECT * FROM {quoted} ORDER BY {order}"))
+                    .unwrap();
+                let values = statement
+                    .query_map([], |r| {
+                        (0..columns)
+                            .map(|i| r.get(i))
+                            .collect::<rusqlite::Result<Vec<rusqlite::types::Value>>>()
+                    })
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap();
+                (name, values)
+            })
+            .collect()
+    }
+    let mut data = crafting_fixture();
+    for (name, table) in super::world_tests::fixture() {
+        if name != "Item" && !skills::TABLES.iter().any(|(n, _)| *n == name) {
+            data.insert(name, table);
+        }
+    }
+    // Duplicate names must stay ambiguous even when the lookup SQL is reused.
+    data.get_mut("Item").unwrap().layout.rows[1]["Name"] = json!("item_1");
+    let run = |batch: &BTreeMap<String, TableProbe>, old, build, capacity| {
+        project_with_capacity(batch, old, build, "fr-FR", &BTreeSet::new(), None, capacity).0
+    };
+    let uncached = run(&data, None, "100", 0);
+    let cached = run(&data, None, "100", STATEMENT_CACHE_CAPACITY);
+    assert_eq!(snapshot(&uncached), snapshot(&cached));
+    // Rebinding must not carry optional values between entities or builds.
+    data.get_mut("Map/A/MapData").unwrap().layout.rows[0]["SpawnInfoList"][0]["Positions"][0]["Rotation"] =
+        Value::Null;
+    data.get_mut("Item").unwrap().layout.rows.remove(1);
+    let uncached_next = run(&data, Some(&uncached), "200", 0);
+    let cached_next = run(&data, Some(&cached), "200", STATEMENT_CACHE_CAPACITY);
+    assert_eq!(snapshot(&uncached_next), snapshot(&cached_next));
+}
+
+#[test]
+#[ignore = "requires AETHERIS_TEST_CATALOGUE; replays acquisition in memory and fingerprints real source evidence without modifying the published database"]
+fn real_acquisition_and_evidence_fingerprints_preserve_catalogue() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
+        };
+        assert_ne!(
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST),
+            0
+        );
+    }
+    let path = PathBuf::from(std::env::var_os("AETHERIS_TEST_CATALOGUE").unwrap());
+    let reference =
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let mut batch = BTreeMap::new();
+    let template = serde_json::to_value(&self::batch(Vec::new())["Item"]).unwrap();
+    let names = reference
+        .prepare("SELECT name FROM catalogue_sources ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    for name in names {
+        let mut table: TableProbe = serde_json::from_value(template.clone()).unwrap();
+        table.layout.rows = source_rows(&reference, &name).unwrap();
+        batch.insert(name, table);
+    }
+    eprintln!(
+        "Loaded {} sources, {} rows",
+        batch.len(),
+        batch.values().map(|t| t.layout.rows.len()).sum::<usize>()
+    );
+    let mut db = Connection::open_in_memory().unwrap();
+    db.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
+    // Only the acquisition tables are populated. Published references are
+    // checked by comparing every output value to the real validated catalogue.
+    db.execute_batch(include_str!("catalogue.sql")).unwrap();
+    db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+    let tx = db.transaction().unwrap();
+    let started = std::time::Instant::now();
+    obtaining::write(&tx, &batch).unwrap();
+    eprintln!(
+        "Acquisition replay: {:.6}s",
+        started.elapsed().as_secs_f64()
+    );
+    tx.commit().unwrap();
+    for sql in [
+        // Compare natural codes: optional GUI dependencies enable JSON insertion
+        // order, which can change dictionary ID allocation in a diagnostic build.
+        "SELECT code FROM item_obtaining_types ORDER BY code",
+        "SELECT s.item_id,t.code,s.source_name,s.source_row,s.source_path,s.evidence,s.quantity_min,s.quantity_max,s.weight_raw FROM item_obtaining_sources s JOIN item_obtaining_types t ON t.id=s.type_id ORDER BY s.item_id,s.source_name,s.source_row,s.source_path",
+        "SELECT * FROM item_obtaining_routes ORDER BY item_id,source_row,source_path",
+        "SELECT * FROM catalogue_coverage WHERE subject IN('items.obtaining','items.obtaining.outputs') ORDER BY subject",
+    ] {
+        let mut actual = db.prepare(sql).unwrap();
+        let mut expected = reference.prepare(sql).unwrap();
+        let columns = actual.column_count();
+        assert_eq!(columns, expected.column_count());
+        let mut actual = actual.query([]).unwrap();
+        let mut expected = expected.query([]).unwrap();
+        let mut count = 0;
+        while let Some(row) = actual.next().unwrap() {
+            let other = expected.next().unwrap().expect("extra acquisition row");
+            for col in 0..columns {
+                assert_eq!(
+                    row.get_ref(col).unwrap(),
+                    other.get_ref(col).unwrap(),
+                    "{sql}, row {count}, column {col}"
+                );
+            }
+            count += 1;
+        }
+        assert!(
+            expected.next().unwrap().is_none(),
+            "missing acquisition rows"
+        );
+        eprintln!("Verified {count} identical rows: {sql}");
+    }
+    let empty = Localization {
+        namespace: "AION2".into(),
+        entries: BTreeMap::new(),
+    };
+    let groups = [
+        vec!["craft_recipes", "conversion_recipes", "quests"],
+        achievements::ROOTS.iter().map(|(_, f, _)| *f).collect(),
+        companions::ROOTS.iter().map(|(_, f, _)| *f).collect(),
+        vec!["daevanion_boards", "daevanion_nodes"],
+        world::ROOTS.iter().map(|(_, f, _)| *f).collect(),
+    ];
+    for (group, families) in groups.iter().enumerate() {
+        let started = std::time::Instant::now();
+        let hashes =
+            catalogue_projection::fingerprints(&reference, &batch, &empty, &empty, families)
+                .unwrap();
+        let digest = hash(&serde_json::to_vec(&hashes.iter().collect::<Vec<_>>()).unwrap());
+        assert!(!hashes.is_empty());
+        eprintln!(
+            "Evidence fingerprints group={group}: {:.6}s, {} entries, sha256={digest}",
+            started.elapsed().as_secs_f64(),
+            hashes.len()
+        );
+    }
+}
+
+#[test]
+fn evidence_fingerprints_keep_family_boundaries_and_accept_empty_or_repeated_filters() {
+    let data = super::world_tests::fixture();
+    let (db, _) = project(&data, None, "100", "fr-FR");
+    let en = Localization {
+        namespace: "AION2".into(),
+        entries: BTreeMap::from([("item_name".into(), "Name".into())]),
+    };
+    let loc = Localization {
+        namespace: "AION2".into(),
+        entries: BTreeMap::from([("item_name".into(), "Nom".into())]),
+    };
+    let run = |families: &[&str]| {
+        catalogue_projection::fingerprints(&db, &data, &en, &loc, families).unwrap()
+    };
+    let maps = run(&["world_maps"]);
+    let npcs = run(&["world_npcs"]);
+    assert_eq!(maps.len(), 1);
+    assert_eq!(npcs.len(), 1);
+    let mut expected = maps.clone();
+    expected.extend(npcs);
+    assert_eq!(
+        run(&["world_npcs", "world_maps", "world_maps", "unknown"]),
+        expected
+    );
+    assert_eq!(run(&["world_maps", "world_maps"]), maps);
+    assert!(run(&[]).is_empty());
+    assert!(run(&["unknown' OR 1=1 --"]).is_empty());
+}
+
+#[test]
+#[ignore = "requires AETHERIS_TEST_CATALOGUE; projects item relations into in-memory TEMP tables on a read-only catalogue"]
+fn real_item_relation_projection_preserves_values() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
+        };
+        assert_ne!(
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST),
+            0
+        );
+    }
+    let path = PathBuf::from(std::env::var_os("AETHERIS_TEST_CATALOGUE").unwrap());
+    let mut db =
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    db.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
+    db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=OFF;")
+        .unwrap();
+    for table in ["item_relations", "catalogue_coverage"] {
+        let schema: String = db
+            .query_row(
+                "SELECT sql FROM main.sqlite_schema WHERE name=?1 AND type='table'",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        db.execute_batch(&schema.replacen("CREATE TABLE", "CREATE TEMP TABLE", 1))
+            .unwrap();
+    }
+    let template = serde_json::to_value(&batch(Vec::new())["Item"]).unwrap();
+    let names = db
+        .prepare("SELECT name FROM catalogue_sources ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    let mut data = BTreeMap::new();
+    for name in names {
+        let mut table: TableProbe = serde_json::from_value(template.clone()).unwrap();
+        table.layout.rows = source_rows(&db, &name).unwrap();
+        data.insert(name, table);
+    }
+    let mut en = Localization {
+        namespace: "AION2".into(),
+        entries: BTreeMap::new(),
+    };
+    let mut loc = Localization {
+        namespace: "AION2".into(),
+        entries: BTreeMap::new(),
+    };
+    let mut texts = db.prepare("SELECT t.string_key,v.text_en,v.text_localized FROM catalogue_texts t JOIN catalogue_text_values v USING(family,source_id,field) WHERE t.string_key IS NOT NULL").unwrap();
+    for row in texts
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .unwrap()
+    {
+        let (key, english, localized) = row.unwrap();
+        if let Some(value) = english {
+            en.entries.insert(key.clone(), value);
+        }
+        if let Some(value) = localized {
+            loc.entries.insert(key, value);
+        }
+    }
+    drop(texts);
+    let tx = db.transaction().unwrap();
+    let started = std::time::Instant::now();
+    relations::write(&tx, &data, &en, &loc).unwrap();
+    eprintln!(
+        "Item relation replay: {:.6}s",
+        started.elapsed().as_secs_f64()
+    );
+    tx.commit().unwrap();
+    let order = " ORDER BY item_id,direction,source_name,source_row,source_path";
+    let mut actual = db
+        .prepare(&format!("SELECT * FROM temp.item_relations{order}"))
+        .unwrap();
+    let mut expected = db
+        .prepare(&format!("SELECT * FROM main.item_relations{order}"))
+        .unwrap();
+    let columns = actual.column_count();
+    let mut actual = actual.query([]).unwrap();
+    let mut expected = expected.query([]).unwrap();
+    let mut digest = Sha256::new();
+    let mut count = 0;
+    while let Some(row) = actual.next().unwrap() {
+        let other = expected.next().unwrap().expect("extra relation");
+        let mut values = Vec::new();
+        for col in 0..columns {
+            let value = row.get_ref(col).unwrap();
+            // Some shop text keys are not retained in the catalogue. Compare
+            // the complete output digest between builds, and all non-name
+            // values directly against the published projection.
+            if col != 6 && col != 7 {
+                assert_eq!(
+                    value,
+                    other.get_ref(col).unwrap(),
+                    "relation {count}, column {col}"
+                );
+            }
+            use rusqlite::types::ValueRef;
+            values.push(match value {
+                ValueRef::Null => Value::Null,
+                ValueRef::Integer(v) => Value::from(v),
+                ValueRef::Real(v) => Value::from(v),
+                ValueRef::Text(v) => Value::from(std::str::from_utf8(v).unwrap()),
+                ValueRef::Blob(_) => panic!("unexpected relation BLOB"),
+            });
+        }
+        let bytes = serde_json::to_vec(&values).unwrap();
+        digest.update((bytes.len() as u64).to_le_bytes());
+        digest.update(bytes);
+        count += 1;
+    }
+    assert!(expected.next().unwrap().is_none(), "missing relations");
+    eprintln!(
+        "Item relations: {count} structurally identical rows, sha256={}",
+        hex::encode(digest.finalize())
+    );
 }

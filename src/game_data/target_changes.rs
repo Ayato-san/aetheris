@@ -45,33 +45,66 @@ pub(super) fn record(
     summary: &mut Summary,
     english: &Localization,
     localized: &Localization,
+    control: &mut super::super::reader::Control<'_>,
 ) -> Result<()> {
-    let old = previous(old_db)?;
-    let baselines = baselines(old_db)?;
+    let old = control.measure("changes.previous_entries", None, 1, |_| previous(old_db))?;
+    let baselines = control.measure("changes.baselines", None, 1, |_| baselines(old_db))?;
     let mut current = BTreeMap::<(String, i64), (String, String)>::new();
-    current.extend(crafting_quests::fingerprints(
-        db, batch, english, localized,
-    )?);
-    current.extend(achievements::fingerprints(db, batch, english, localized)?);
-    current.extend(companions::fingerprints(db, batch, english, localized)?);
-    current.extend(daevanion::fingerprints(db, batch, english, localized)?);
-    current.extend(world::fingerprints(db, batch, english, localized)?);
-    for (id, h) in items::fingerprints(db, false)? {
+    current.extend(
+        control.measure("changes.fingerprints", Some("crafting_quests"), 1, |_| {
+            crafting_quests::fingerprints(db, batch, english, localized)
+        })?,
+    );
+    current.extend(
+        control.measure("changes.fingerprints", Some("achievements"), 1, |_| {
+            achievements::fingerprints(db, batch, english, localized)
+        })?,
+    );
+    current.extend(
+        control.measure("changes.fingerprints", Some("companions"), 1, |_| {
+            companions::fingerprints(db, batch, english, localized)
+        })?,
+    );
+    current.extend(
+        control.measure("changes.fingerprints", Some("daevanion"), 1, |_| {
+            daevanion::fingerprints(db, batch, english, localized)
+        })?,
+    );
+    current.extend(
+        control.measure("changes.fingerprints", Some("world"), 1, |_| {
+            world::fingerprints(db, batch, english, localized)
+        })?,
+    );
+    for (id, h) in control.measure("changes.fingerprints", Some("items"), 1, |_| {
+        items::fingerprints(db, false)
+    })? {
         current.insert(("items".into(), id), (h, String::new()));
     }
-    for (id, h) in items::fingerprints(db, true)? {
+    for (id, h) in control.measure("changes.fingerprints", Some("items_localized"), 1, |_| {
+        items::fingerprints(db, true)
+    })? {
         current.get_mut(&("items".into(), id)).unwrap().1 = h;
     }
-    for (id, (h, _)) in super::super::skill_database::fingerprints(db, false)? {
+    for (id, (h, _)) in control.measure("changes.fingerprints", Some("skills"), 1, |_| {
+        super::super::skill_database::fingerprints(db, false)
+    })? {
         current.insert(("skills".into(), id), (h, String::new()));
     }
-    for (id, (h, _)) in super::super::skill_database::fingerprints(db, true)? {
+    for (id, (h, _)) in
+        control.measure("changes.fingerprints", Some("skills_localized"), 1, |_| {
+            super::super::skill_database::fingerprints(db, true)
+        })?
+    {
         current.get_mut(&("skills".into(), id)).unwrap().1 = h;
     }
-    for (id, hash) in loot_changes::fingerprints(db, batch)? {
+    for (id, hash) in control.measure("changes.fingerprints", Some("loot_tables"), 1, |_| {
+        loot_changes::fingerprints(db, batch)
+    })? {
         current.insert(("loot_tables".into(), id), (hash, String::new()));
     }
-    item_contexts(db, &mut current)?;
+    control.measure("changes.item_contexts", None, 1, |_| {
+        item_contexts(db, &mut current)
+    })?;
     // Additional source fields and relationships participate even when their
     // display formatting or meaning has not yet been implemented.
     let mut related: BTreeMap<i64, BTreeSet<(String, usize)>> = BTreeMap::new();
@@ -114,12 +147,16 @@ pub(super) fn record(
     };
     let mut row_cache = BTreeMap::new();
     let abnormal_evidence = abnormal_sources(batch);
-    let skill_evidence = skill_sources(db, batch, &abnormal_evidence)?;
+    let skill_evidence = control.measure("changes.skill_sources", None, 1, |_| {
+        skill_sources(db, batch, &abnormal_evidence)
+    })?;
     for (source, family) in [
         ("Item", "items"),
         ("Skill", "skills"),
         ("SkillAbnormal", "abnormals"),
     ] {
+        control.check()?;
+        control.measure("changes.source_evidence", Some(source), batch[source].layout.rows.len() as u64, |_| -> Result<()> {
         for (position, row) in batch[source].layout.rows.iter().enumerate() {
             let Some(id) = number(row, "ID") else {
                 continue;
@@ -165,6 +202,8 @@ pub(super) fn record(
             extra.sort();
             *base = hash(&serde_json::to_vec(&(&base, extra))?);
         }
+        Ok(())
+        })?;
     }
     let profile = hash(&serde_json::to_vec(&(
         reader_revision(),
@@ -212,9 +251,10 @@ pub(super) fn record(
             families.push(family);
         }
     }
+    let mut versions = Versions::new(db);
     for family in families {
         let prior = baselines.get(family);
-        let reference = prior.map(|p| version(db, &p.observed)).transpose()?;
+        let reference = prior.map(|p| versions.id(&p.observed)).transpose()?;
         let state = if old_db.is_none() && comparable {
             "initial"
         } else if comparable && prior.is_some_and(|p| p.profile == profile) {
@@ -244,78 +284,249 @@ pub(super) fn record(
             ],
         )?;
     }
-    for ((family, id), (content, localized)) in &current {
-        let prior = old.get(&(family.clone(), *id));
-        let family_prior = baselines.get(family);
-        let reference = prior
-            .map(|e| version(db, &e.observed))
-            .or_else(|| family_prior.map(|e| version(db, &e.observed)))
-            .transpose()?;
-        let can_compare = comparable
-            && family_prior.is_some_and(|e| e.profile == profile)
-            && prior.is_none_or(|e| e.profile == profile);
-        let (state, change) = if !can_compare {
-            if old_db.is_none() && comparable {
-                summary.initial += 1;
-                ("initial", None)
-            } else {
-                summary.comparison_impossible += 1;
-                ("impossible", None)
+    control.measure(
+        "changes.write_entries",
+        None,
+        current.len() as u64,
+        |control| -> Result<()> {
+            Recording {
+                db,
+                build,
+                locale,
+                profile: &profile,
+                comparable,
+                has_previous: old_db.is_some(),
             }
-        } else {
-            match prior {
-                None => {
-                    summary.added += 1;
-                    ("comparable", Some("added"))
+            .write_entries(&current, &old, &baselines, summary, control, &mut versions)
+        },
+    )?;
+    let mut insert_missing = db.prepare_cached(
+        "INSERT INTO catalogue_entries VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+    )?;
+    control.measure(
+        "changes.write_missing_entries",
+        None,
+        old.len() as u64,
+        |control| -> Result<()> {
+            for ((family, id), entry) in &old {
+                control.check()?;
+                if current.contains_key(&(family.clone(), *id)) {
+                    continue;
                 }
-                Some(e) if !e.present => {
-                    summary.added += 1;
-                    ("comparable", Some("added"))
+                let can_compare = comparable && entry.profile == profile;
+                let reference = versions.id(&entry.observed)?;
+                let deleted = can_compare && entry.present;
+                if deleted {
+                    summary.deleted += 1;
+                } else if !can_compare {
+                    summary.comparison_impossible += 1;
                 }
-                Some(e)
-                    if e.hash != *content || (e.locale == locale && e.localized != *localized) =>
-                {
-                    summary.modified += 1;
-                    ("comparable", Some("modified"))
-                }
-                Some(_) => {
-                    summary.unchanged += 1;
-                    ("comparable", None)
-                }
+                let change = if deleted {
+                    Some("deleted")
+                } else {
+                    entry.change.as_deref()
+                };
+                let change_build = if deleted {
+                    Some(build)
+                } else {
+                    entry
+                        .change_build
+                        .as_deref()
+                        .map(|s| versions.id(s))
+                        .transpose()?
+                };
+                let change_reference = if deleted {
+                    Some(reference)
+                } else {
+                    entry
+                        .change_reference
+                        .as_deref()
+                        .map(|s| versions.id(s))
+                        .transpose()?
+                };
+                insert_missing.execute(params![
+                    family,
+                    id,
+                    entry.hash,
+                    entry.localized,
+                    entry.locale,
+                    entry.profile,
+                    if can_compare { false } else { entry.present },
+                    if can_compare { build } else { reference },
+                    reference,
+                    change,
+                    change_build,
+                    change_reference,
+                    if can_compare {
+                        "comparable"
+                    } else {
+                        "impossible"
+                    },
+                    versions.id(&entry.data_build)?
+                ])?;
             }
-        };
-        let latest = change
-            .map(str::to_owned)
-            .or_else(|| prior.and_then(|e| e.change.clone()));
-        let change_build = if change.is_some() {
-            Some(build)
+            Ok(())
+        },
+    )?;
+    let impossible = summary.comparison_impossible;
+    coverage(
+        db,
+        "build_comparison",
+        if impossible_families == 0 && impossible == 0 {
+            "verified"
         } else {
-            prior
-                .and_then(|e| e.change_build.as_deref())
-                .map(|b| version(db, b))
-                .transpose()?
-        };
-        let change_reference = if change.is_some() {
-            reference
-        } else {
-            prior
-                .and_then(|e| e.change_reference.as_deref())
-                .map(|b| version(db, b))
-                .transpose()?
-        };
-        // Retain the existing convenient link to the last build with an observed
-        // data change. Initial/non-comparable baselines use their observed build.
-        let modified_build = if change.is_none() {
-            prior
-                .map(|e| version(db, &e.data_build))
-                .transpose()?
-                .unwrap_or(build)
-        } else {
-            build
-        };
-        db.execute(
+            "partial"
+        },
+        &format!(
+            "{impossible} entries and {impossible_families} families not comparable; {} retained sources; latest observed change only; first import is a baseline; source/reader coverage changes are not attributed to a game patch; family reference/observed builds bound an interval, not an exact patch; interval_incomplete records known interrupted comparisons",
+            retained.len()
+        ),
+    )?;
+    // No older contents are kept for tombstones; hashes and identity suffice.
+    Ok(())
+}
+
+struct Versions<'a> {
+    db: &'a Connection,
+    ids: BTreeMap<String, i64>,
+}
+impl<'a> Versions<'a> {
+    fn new(db: &'a Connection) -> Self {
+        Self {
+            db,
+            ids: BTreeMap::new(),
+        }
+    }
+    fn id(&mut self, build: &str) -> Result<i64> {
+        if let Some(id) = self.ids.get(build) {
+            return Ok(*id);
+        }
+        let id = version(self.db, build)?;
+        self.ids.insert(build.to_owned(), id);
+        Ok(id)
+    }
+}
+
+struct Recording<'a> {
+    db: &'a Connection,
+    build: i64,
+    locale: &'a str,
+    profile: &'a str,
+    comparable: bool,
+    has_previous: bool,
+}
+impl Recording<'_> {
+    fn write_entries(
+        &self,
+        current: &BTreeMap<(String, i64), (String, String)>,
+        old: &BTreeMap<(String, i64), Entry>,
+        baselines: &BTreeMap<String, Baseline>,
+        summary: &mut Summary,
+        control: &mut super::super::reader::Control<'_>,
+        versions: &mut Versions<'_>,
+    ) -> Result<()> {
+        let Self {
+            db,
+            build,
+            locale,
+            profile,
+            comparable,
+            has_previous,
+        } = *self;
+        let mut insert = db.prepare_cached(
             "INSERT INTO catalogue_entries VALUES(?1,?2,?3,?4,?5,?6,?14,?7,?8,?9,?10,?11,?12,?13)",
-            params![
+        )?;
+        let mut updates: BTreeMap<String, rusqlite::CachedStatement<'_>> = BTreeMap::new();
+        let mut update = |table: &str, modified_build: i64, id: i64| -> Result<()> {
+            if !updates.contains_key(table) {
+                updates.insert(
+                    table.to_owned(),
+                    db.prepare_cached(&format!(
+                        "UPDATE {table} SET client_version_id=?1 WHERE id=?2"
+                    ))?,
+                );
+            }
+            updates
+                .get_mut(table)
+                .unwrap()
+                .execute(params![modified_build, id])?;
+            Ok(())
+        };
+        let mut recipe_update = db.prepare_cached(
+            "UPDATE recipes SET client_version_id=?1 WHERE source_name=?2 AND id=?3",
+        )?;
+        for ((family, id), (content, localized)) in current {
+            control.check()?;
+            let prior = old.get(&(family.clone(), *id));
+            let family_prior = baselines.get(family);
+            let reference = prior
+                .map(|e| versions.id(&e.observed))
+                .or_else(|| family_prior.map(|e| versions.id(&e.observed)))
+                .transpose()?;
+            let can_compare = comparable
+                && family_prior.is_some_and(|e| e.profile == profile)
+                && prior.is_none_or(|e| e.profile == profile);
+            let (state, change) = if !can_compare {
+                if !has_previous && comparable {
+                    summary.initial += 1;
+                    ("initial", None)
+                } else {
+                    summary.comparison_impossible += 1;
+                    ("impossible", None)
+                }
+            } else {
+                match prior {
+                    None => {
+                        summary.added += 1;
+                        ("comparable", Some("added"))
+                    }
+                    Some(e) if !e.present => {
+                        summary.added += 1;
+                        ("comparable", Some("added"))
+                    }
+                    Some(e)
+                        if e.hash != *content
+                            || (e.locale == locale && e.localized != *localized) =>
+                    {
+                        summary.modified += 1;
+                        ("comparable", Some("modified"))
+                    }
+                    Some(_) => {
+                        summary.unchanged += 1;
+                        ("comparable", None)
+                    }
+                }
+            };
+            let latest = change
+                .map(str::to_owned)
+                .or_else(|| prior.and_then(|e| e.change.clone()));
+            let change_build = if change.is_some() {
+                Some(build)
+            } else {
+                prior
+                    .and_then(|e| e.change_build.as_deref())
+                    .map(|b| versions.id(b))
+                    .transpose()?
+            };
+            let change_reference = if change.is_some() {
+                reference
+            } else {
+                prior
+                    .and_then(|e| e.change_reference.as_deref())
+                    .map(|b| versions.id(b))
+                    .transpose()?
+            };
+            // Retain the existing convenient link to the last build with an observed
+            // data change. Initial/non-comparable baselines use their observed build.
+            let modified_build = if change.is_none() {
+                prior
+                    .map(|e| versions.id(&e.data_build))
+                    .transpose()?
+                    .unwrap_or(build)
+            } else {
+                build
+            };
+            insert.execute(params![
                 family,
                 id,
                 if !comparable {
@@ -334,7 +545,7 @@ pub(super) fn record(
                     locale
                 },
                 if comparable {
-                    profile.as_str()
+                    profile
                 } else {
                     prior.map(|e| e.profile.as_str()).unwrap_or("")
                 },
@@ -350,36 +561,24 @@ pub(super) fn record(
                 state,
                 modified_build,
                 comparable || prior.is_none_or(|e| e.present)
-            ],
-        )?;
-        if matches!(family.as_str(), "items" | "skills" | "loot_tables") {
-            db.execute(
-                &format!("UPDATE {family} SET client_version_id=?1 WHERE id=?2"),
-                params![modified_build, id],
-            )?;
-        }
-        if let Some((_, _, table)) = achievements::ROOTS
-            .iter()
-            .chain(companions::ROOTS)
-            .chain(daevanion::ROOTS)
-            .chain(world::ROOTS)
-            .find(|(_, f, _)| *f == family)
-        {
-            db.execute(
-                &format!("UPDATE {table} SET client_version_id=?1 WHERE id=?2"),
-                params![modified_build, id],
-            )?;
-        }
-        if family == "quests" {
-            db.execute(
-                "UPDATE quests SET client_version_id=?1 WHERE id=?2",
-                params![modified_build, id],
-            )?;
-        }
-        if matches!(family.as_str(), "craft_recipes" | "conversion_recipes") {
-            db.execute(
-                "UPDATE recipes SET client_version_id=?1 WHERE source_name=?2 AND id=?3",
-                params![
+            ])?;
+            if matches!(family.as_str(), "items" | "skills" | "loot_tables") {
+                update(family, modified_build, *id)?;
+            }
+            if let Some((_, _, table)) = achievements::ROOTS
+                .iter()
+                .chain(companions::ROOTS)
+                .chain(daevanion::ROOTS)
+                .chain(world::ROOTS)
+                .find(|(_, f, _)| *f == family)
+            {
+                update(table, modified_build, *id)?;
+            }
+            if family == "quests" {
+                update("quests", modified_build, *id)?;
+            }
+            if matches!(family.as_str(), "craft_recipes" | "conversion_recipes") {
+                recipe_update.execute(params![
                     modified_build,
                     if family == "craft_recipes" {
                         "CraftRecipe"
@@ -387,85 +586,11 @@ pub(super) fn record(
                         "ConversionRecipe"
                     },
                     id
-                ],
-            )?;
+                ])?;
+            }
         }
+        Ok(())
     }
-    for ((family, id), entry) in &old {
-        if current.contains_key(&(family.clone(), *id)) {
-            continue;
-        }
-        let can_compare = comparable && entry.profile == profile;
-        let reference = version(db, &entry.observed)?;
-        let deleted = can_compare && entry.present;
-        if deleted {
-            summary.deleted += 1;
-        } else if !can_compare {
-            summary.comparison_impossible += 1;
-        }
-        let change = if deleted {
-            Some("deleted")
-        } else {
-            entry.change.as_deref()
-        };
-        let change_build = if deleted {
-            Some(build)
-        } else {
-            entry
-                .change_build
-                .as_deref()
-                .map(|s| version(db, s))
-                .transpose()?
-        };
-        let change_reference = if deleted {
-            Some(reference)
-        } else {
-            entry
-                .change_reference
-                .as_deref()
-                .map(|s| version(db, s))
-                .transpose()?
-        };
-        db.execute(
-            "INSERT INTO catalogue_entries VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
-            params![
-                family,
-                id,
-                entry.hash,
-                entry.localized,
-                entry.locale,
-                entry.profile,
-                if can_compare { false } else { entry.present },
-                if can_compare { build } else { reference },
-                reference,
-                change,
-                change_build,
-                change_reference,
-                if can_compare {
-                    "comparable"
-                } else {
-                    "impossible"
-                },
-                version(db, &entry.data_build)?
-            ],
-        )?;
-    }
-    let impossible = summary.comparison_impossible;
-    coverage(
-        db,
-        "build_comparison",
-        if impossible_families == 0 && impossible == 0 {
-            "verified"
-        } else {
-            "partial"
-        },
-        &format!(
-            "{impossible} entries and {impossible_families} families not comparable; {} retained sources; latest observed change only; first import is a baseline; source/reader coverage changes are not attributed to a game patch; family reference/observed builds bound an interval, not an exact patch; interval_incomplete records known interrupted comparisons",
-            retained.len()
-        ),
-    )?;
-    // No older contents are kept for tombstones; hashes and identity suffice.
-    Ok(())
 }
 
 fn source_hash(
@@ -692,4 +817,189 @@ fn skill_sources(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod entry_write_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires AETHERIS_TEST_CATALOGUE; replays change entry writes in TEMP tables on a read-only catalogue"]
+    fn real_change_entry_writes_preserve_states_and_versions() {
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::System::Threading::{
+                GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
+            };
+            assert_ne!(
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST),
+                0
+            );
+        }
+        let path = PathBuf::from(std::env::var_os("AETHERIS_TEST_CATALOGUE").unwrap());
+        let mut db =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        db.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
+        // Temporary projections contain only IDs and version links. The main
+        // catalogue stays read-only; constraints are checked by export tests.
+        db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=OFF;")
+            .unwrap();
+        let mut old = previous(Some(&db)).unwrap();
+        let mut prior_families = baselines(Some(&db)).unwrap();
+        let profile = "entry-replay-profile";
+        for entry in old.values_mut() {
+            entry.profile = profile.into();
+        }
+        for family in prior_families.values_mut() {
+            family.profile = profile.into();
+        }
+        let current: BTreeMap<_, _> = old
+            .iter()
+            .filter(|(_, e)| e.present)
+            .map(|(key, e)| (key.clone(), (e.hash.clone(), e.localized.clone())))
+            .collect();
+        assert!(!current.is_empty());
+        for table in ["catalogue_entries", "client_version"] {
+            let schema: String = db
+                .query_row(
+                    "SELECT sql FROM main.sqlite_schema WHERE name=?1 AND type='table'",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            db.execute_batch(&schema.replacen("CREATE TABLE", "CREATE TEMP TABLE", 1))
+                .unwrap();
+        }
+        db.execute(
+            "INSERT INTO temp.client_version SELECT * FROM main.client_version",
+            [],
+        )
+        .unwrap();
+        let mut tables: BTreeSet<&str> =
+            ["items", "skills", "loot_tables", "quests", "recipes"].into();
+        tables.extend(
+            achievements::ROOTS
+                .iter()
+                .chain(companions::ROOTS)
+                .chain(daevanion::ROOTS)
+                .chain(world::ROOTS)
+                .map(|(_, _, table)| *table),
+        );
+        for table in &tables {
+            let keys = if *table == "recipes" {
+                "id,source_name,client_version_id"
+            } else {
+                "id,client_version_id"
+            };
+            db.execute_batch(&format!(
+                "CREATE TEMP TABLE {table} AS SELECT {keys} FROM main.{table}"
+            ))
+            .unwrap();
+            let index = if *table == "recipes" {
+                "source_name,id"
+            } else {
+                "id"
+            };
+            db.execute_batch(&format!(
+                "CREATE UNIQUE INDEX temp.replay_{table}_id ON {table}({index})"
+            ))
+            .unwrap();
+        }
+        let build = version(&db, "entry-replay-current").unwrap();
+        let locale = old.values().next().unwrap().locale.clone();
+        for has_previous in [false, true] {
+            db.execute("DELETE FROM temp.catalogue_entries", [])
+                .unwrap();
+            let empty_entries = BTreeMap::new();
+            let empty_families = BTreeMap::new();
+            let mut summary = Summary::default();
+            let tx = db.transaction().unwrap();
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let mut progress = |_| {};
+            let mut control = super::super::super::reader::Control::new(&cancel, &mut progress);
+            let recording = Recording {
+                db: &tx,
+                build,
+                locale: &locale,
+                profile,
+                comparable: true,
+                has_previous,
+            };
+            let mut versions = Versions::new(&tx);
+            let started = std::time::Instant::now();
+            recording
+                .write_entries(
+                    &current,
+                    if has_previous { &old } else { &empty_entries },
+                    if has_previous {
+                        &prior_families
+                    } else {
+                        &empty_families
+                    },
+                    &mut summary,
+                    &mut control,
+                    &mut versions,
+                )
+                .unwrap();
+            let elapsed = started.elapsed();
+            tx.commit().unwrap();
+            if has_previous {
+                assert_eq!(summary.unchanged, current.len());
+            } else {
+                assert_eq!(summary.initial, current.len());
+            }
+            let mut digest = Sha256::new();
+            for query in std::iter::once(
+                "SELECT * FROM temp.catalogue_entries ORDER BY family,source_id".to_owned(),
+            )
+            .chain(tables.iter().map(|table| {
+                format!(
+                    "SELECT {} FROM temp.{table} ORDER BY {}",
+                    if *table == "recipes" {
+                        "source_name,id,client_version_id"
+                    } else {
+                        "id,client_version_id"
+                    },
+                    if *table == "recipes" {
+                        "source_name,id"
+                    } else {
+                        "id"
+                    }
+                )
+            }))
+            .chain(std::iter::once(
+                "SELECT * FROM temp.client_version ORDER BY id".to_owned(),
+            )) {
+                digest.update(query.as_bytes());
+                let mut statement = db.prepare(&query).unwrap();
+                let columns = statement.column_count();
+                let mut rows = statement.query([]).unwrap();
+                while let Some(row) = rows.next().unwrap() {
+                    let values: Vec<Value> = (0..columns)
+                        .map(|col| match row.get_ref(col).unwrap() {
+                            rusqlite::types::ValueRef::Null => Value::Null,
+                            rusqlite::types::ValueRef::Integer(v) => Value::from(v),
+                            rusqlite::types::ValueRef::Real(v) => Value::from(v),
+                            rusqlite::types::ValueRef::Text(v) => {
+                                Value::from(std::str::from_utf8(v).unwrap())
+                            }
+                            rusqlite::types::ValueRef::Blob(_) => {
+                                panic!("unexpected change entry BLOB")
+                            }
+                        })
+                        .collect();
+                    let bytes = serde_json::to_vec(&values).unwrap();
+                    digest.update((bytes.len() as u64).to_le_bytes());
+                    digest.update(bytes);
+                }
+            }
+            digest.update(serde_json::to_vec(&summary).unwrap());
+            eprintln!(
+                "Change entry replay: previous={has_previous}, rows={}, {:.6}s, sha256={}",
+                current.len(),
+                elapsed.as_secs_f64(),
+                hex::encode(digest.finalize())
+            );
+        }
+    }
 }

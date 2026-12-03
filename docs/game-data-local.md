@@ -69,8 +69,18 @@ lecteur à 100 000 candidats, avec contrôle d’annulation. Une génération de
 empêche un résultat ancien de devenir actif après sélection d’un autre client,
 même lors d’un retour A → B → A.
 
-Les threads ont une priorité abaissée. Lorsque le jeu est actif ou son état
-inconnu, les notifications de progression ajoutent une temporisation. GPUI ne
+Sous Windows, le thread du catalogue utilise `THREAD_PRIORITY_LOWEST`, sans
+activer `THREAD_MODE_BACKGROUND_BEGIN` : la priorité CPU reste réduite, mais
+les E/S disque et la mémoire ne sont plus pénalisées par ce mode. Les workers
+de textures restent à `THREAD_PRIORITY_BELOW_NORMAL`. Chaque tâche démarre sur
+un nouveau thread ; la priorité de l’interface et du processus du jeu reste
+inchangée. Sous Linux, le thread conserve son incrément de nice de 10.
+Le journal consigne la politique et la priorité CPU Windows constatée dans
+`worker.scheduling` ; la priorité d’E/S est héritée du processus, sans mesure
+directe de sa valeur. L’impact sur la durée totale reste à mesurer sur un import
+réel, avec les mêmes données et des conditions de charge comparables.
+
+Lorsque le jeu est actif ou son état inconnu, les notifications de progression ajoutent une temporisation. GPUI ne
 reçoit au maximum qu’une notification toutes les 200 ms. L’annulation est
 coopérative entre lectures et phases ; une opération native ou réseau déjà
 bloquée peut finir après la demande. Un téléchargement annulé ne bloque plus
@@ -92,6 +102,354 @@ restant. Les transitions et leurs durées sont conservées dans
 Les opérations SQLite natives restent susceptibles de différer l’annulation
 jusqu’au retour de la requête ; fermer l’application interrompt son processus.
 
+Le contrôle des clés étrangères affiche chaque table vérifiée et permet une
+annulation entre les tables. Les gros BLOBs de `catalogue_sources` et
+`catalogue_icons` sont stockés dans des tables ordinaires, avec des index de
+clés séparés : les recherches de parents ne traversent pas les images et les
+payloads compressés d’un arbre `WITHOUT ROWID`. Les petits référentiels
+conservent leur stockage compact. Si la base précédente utilise l’ancien
+stockage de BLOBs, le contrôle se fait sur une copie de travail indexée et
+supprimée ensuite ; la base publiée n’est pas modifiée.
+
+Diagnostic du 1er décembre 2026 : sur une copie du catalogue réel de
+1 872 113 664 octets, le contrôle complet des clés étrangères avec ces index
+compacts termine en 1,866 seconde, sans violation. Cette mesure concerne le
+contrôle des relations, pas la durée totale d’extraction. Un test du plan SQLite
+vérifie que les recherches utilisent bien les index de clés, plutôt que les
+arbres contenant les BLOBs.
+
+Les insertions et recherches répétées des ressources de cartes, références,
+textes, icônes et relations d’items réutilisent les instructions SQLite
+préparées. Le cache LRU est borné à 128 instructions par connexion d’export et
+est libéré avec celle-ci. Les paramètres sont liés à chaque appel et effacés
+lorsque l’instruction revient au cache. Ce cache ne conserve ni BLOBs ni
+résultats de requêtes. Les transactions, contraintes et
+contrôles restent identiques. `catalogue.statements` consigne la capacité et la
+politique du cache dans les logs. Un test compare les valeurs de toutes les
+tables avec le cache désactivé puis activé, sur deux builds avec références
+ambiguës, modification de carte et suppression d’item. Le gain de durée reste
+à mesurer sur l’import réel.
+
+L’import d’obtention conserve ses deux instructions d’insertion préparées
+pendant tout son traitement et mémorise les identifiants des types rencontrés.
+Leur allocation conserve l’ordre du premier accès. Les clés `ID`, `Name` et
+`Group` d’une table cible sont indexées seulement lorsqu’une route la référence,
+au lieu de parcourir toutes les tables décodées. Ces index et identifiants sont
+locaux à l’import. Les quantités, poids, chemins, règles de résolution et
+traitements des références manquantes restent identiques.
+
+Le calcul des empreintes des preuves filtre les familles directement dans
+SQLite avec des paramètres liés, en utilisant le préfixe `family` de la clé
+primaire. Il conserve l’ordre des preuves et le même calcul de hash ; une liste
+vide ne lance aucune requête. Le test de filtres couvre aussi les familles
+inconnues, répétées et regroupées.
+
+Validation native Windows du 3 décembre 2026 avec
+`real_acquisition_and_evidence_fingerprints_preserve_catalogue` : les 2 199
+sources et 807 663 lignes du catalogue publié sont relues sans le modifier.
+Le rejeu d’obtention passe de 5,053 s à 4,000 s, avec 335 687 sources, 382 911
+routes, les mêmes 35 codes de types et les deux diagnostics identiques.
+Le cumul des empreintes de preuves pour cinq groupes de familles passe de
+4,481 s à 2,799 s ; les couples de hashes des 50 228 définitions sont identiques
+avant et après. Le rejeu d’obtention utilise une base en mémoire et désactive
+les clés étrangères sur cette base temporaire dépourvue des tables parents ;
+les valeurs sont comparées au catalogue publié validé, en utilisant les codes
+des types plutôt que leurs identifiants locaux. Les dépendances graphiques
+activent la préservation de l’ordre des clés JSON et peuvent faire varier
+l’allocation de ces identifiants dans un build de diagnostic. Les empreintes
+sont comparées avec les mêmes fonctionnalités de compilation avant et après.
+Ces mesures ciblées ne prédisent pas le gain sur l’import complet ; ses
+contraintes et contrôles SQLite restent activés.
+
+La projection des relations d’items conserve aussi son instruction d’insertion
+préparée pour tout le traitement. Les noms d’items et les propriétaires de
+coffres sont lus en deux requêtes groupées, plutôt que recherchés pour chaque
+relation. Les tables nécessaires à la résolution des noms et des groupes de
+composants sont indexées à leur premier accès. Ces index restent locaux à
+l’export ; les règles de résolution et de dédoublonnage sont conservées. Le
+test des coffres couvre plusieurs items partageant le même groupe de récompenses,
+dans les deux directions : obtention et utilisation.
+
+Validation native Windows du 3 décembre 2026 avec
+`real_item_relation_projection_preserves_values` : le rejeu passe de 4,044 s à
+3,304 s. Les 560 869 relations conservent la même empreinte complète avant et
+après. Le catalogue publié est ouvert en lecture seule ; les écritures vont
+dans des tables temporaires en mémoire, sans contrôle des clés étrangères sur
+cette connexion de diagnostic. Les champs hors noms sont aussi comparés
+directement à la projection publiée. Les traductions sont reconstruites depuis
+les textes conservés en base ; certaines clés de boutiques ne sont pas retenues,
+donc les noms sont vérifiés par la comparaison des empreintes entre les deux
+versions du rejeu. Cette mesure ne prédit pas le gain sur l’import complet.
+
+Le suivi des changements conserve ses instructions d’insertion et ses mises à
+jour de liens de versions pendant l’écriture des entrées. Les instructions de
+mise à jour sont préparées au premier accès à leur table. Les identifiants de
+builds sont mémorisés pendant l’enregistrement, y compris pour les familles et
+les entrées disparues, en conservant l’ordre d’allocation au premier accès. Ce
+traitement conserve les règles de comparaison, les empreintes et le dernier
+changement observé ; il n’ajoute aucun historique de valeurs.
+
+Validation native Windows du 3 décembre 2026 avec
+`real_change_entry_writes_preserve_states_and_versions` sur une copie de
+validation contenant 314 930 entrées réelles : l’écriture d’un premier import
+passe de 3,013 s à 1,598 s, et celle d’une réimportation comparable sans changement
+de 3,343 s à 1,627 s. Les empreintes complètes des entrées, des liens vers les
+versions, du dictionnaire de builds et du résumé restent identiques pour chaque
+scénario. Le test fixe un profil de comparaison commun et réutilise les hashes
+existants : il mesure l’écriture, pas leur calcul. La source est ouverte en
+lecture seule ; les écritures vont dans des tables temporaires en mémoire,
+avec les projections réduites aux clés et liens de versions. Les clés étrangères
+sont désactivées seulement sur cette connexion de diagnostic. Les tests d’export
+continuent de couvrir modifications, suppressions, réapparitions et comparaisons
+impossibles avec le schéma complet. Le gain sur l’import complet reste à mesurer.
+
+Le compactage n’est plus systématique : `VACUUM` est exécuté seulement si les
+pages entièrement libres représentent au moins 32 Mio et 10 % des pages de la
+base. Le catalogue étant reconstruit dans un fichier neuf, cela évite de réécrire
+tous les BLOBs lorsqu’il reste peu d’espace récupérable. Ce seuil ne mesure pas
+l’espace inutilisé à l’intérieur des pages encore occupées. Les contrôles
+d’intégrité et de clés étrangères s’exécutent aussi quand le compactage est
+omis. Si la base dépasse la limite de lecture du catalogue de 2 Gio, le
+compactage est tenté même sous ces seuils, puis la limite reste vérifiée lors
+de la publication.
+
+## Journal de performances
+
+Pour mesurer les performances en local sous Windows, compiler les trois
+programmes avec le profil optimisé de développement :
+
+```powershell
+cargo build --locked --profile profiling --bin aetheris --bin aetheris-companion --bin aetheris-update-helper
+```
+
+Lancer `target\profiling\aetheris-companion.exe` (ou
+`target\windows\profiling\aetheris-companion.exe` si `CARGO_TARGET_DIR` vaut
+`target\windows`). Ce profil hérite des optimisations de `release`, mais garde
+les assertions de développement, le lancement local sans manifeste de
+distribution et la page Database. Son dossier doit rester distinct d’une
+distribution signée. Le profil `release` continue d’exiger `release.json` et
+`release.sig`. Les fichiers et contrôles de l’extraction sont identiques ; les
+assertions de développement peuvent encore ajouter un surcoût aux mesures.
+
+Chaque extraction crée deux fichiers persistants sous
+`%LOCALAPPDATA%\Aetheris\logs\game-data\` :
+
+- `extraction-<exécution>.jsonl` : début et fin de chaque bloc avec horodatage
+  UTC RFC 3339, identifiant du thread, bloc parent, ressource traitée, volume et
+  durée en microsecondes ; les échecs de blocs sont indiqués ;
+- `extraction-<exécution>.summary.json` : cumuls par bloc classés par temps
+  propre décroissant, nombre d’appels, volume, échecs, durée maximale et
+ressource la plus lente.
+
+Les événements `block_metrics` et le champ `metrics` du résumé conservent la
+décision `catalogue.compaction`, les pages libres, les seuils appliqués, les
+tailles SQLite avant/après et les octets récupérés. La décision est écrite avant
+un éventuel `VACUUM` ; une interruption peut donc laisser son état à `decided`.
+Les sous-blocs `world.*` et `relations.*` distinguent les imports d’images, PNJ,
+cartes, ressources, progressions et relations d’obtention sans additionner deux
+fois leur durée dans le temps propre du parent.
+
+Les positions de `world_hierarchy_entries` sont attribuées par un compteur
+local à chaque ressource `MapDataHierarchy`, partagé par toutes ses lignes
+source. Une ligne vide ne consomme aucune position. Ce compteur évite de
+recompter les entrées SQLite déjà insérées avant chaque ligne, tout en gardant
+les mêmes positions et références. Le test ignoré
+`real_hierarchy_preserves_source_entries` reçoit `AETHERIS_TEST_CATALOGUE`,
+ouvre la base publiée en lecture seule et rejoue ses lignes source en mémoire.
+Il compare les positions et valeurs source des entrées au catalogue publié ;
+les références résolues sont couvertes séparément par les tests de projection.
+Sur les 741 lignes source et 146 594 entrées du catalogue fourni, ce rejeu
+optimisé sous Windows passe de 3,467 s à 1,681 s, avec des positions et valeurs
+source identiques. Il utilise une base en mémoire et un petit jeu de cibles de
+référence : ce résultat ne prédit pas directement le gain dans l'import complet
+sur disque, où `world.asset` mesurait 14,671 s pour cette ressource.
+
+Les mesures détaillées distinguent désormais :
+
+- `inventory.read_bytes` et `inventory.sha256_bytes` : temps cumulé de lecture
+  et de calcul SHA-256, agrégé par archive sans événement par tampon ; le débit
+  en Mio/s se calcule avec `units / 1048576 / (duration_us / 1000000)` ;
+- `world.asset` : chaque ressource de carte, avec son nom et son nombre de
+  lignes, puis `world.spawner_links` pour les jointures finales ;
+- `world.texture_read_verify` et `world.texture_insert` : lecture/vérification
+  d’un PNG puis insertion de son BLOB et de ses références. Les unités du
+  second bloc sont les octets du PNG ;
+- `changes.fingerprints` : calcul par famille, `changes.source_evidence` pour
+  les dépendances des items/skills/abnormals, et `changes.write_entries` /
+  `changes.write_missing_entries` pour l’enregistrement des résultats.
+
+Sous Windows, les blocs mesurés indiquent aussi `thread_cpu_us`, le temps CPU
+noyau + utilisateur du thread, conservé dans le résumé. Il inclut ses enfants
+sur le même thread, mais pas les workers délégués. La résolution du compteur
+peut donner zéro sur les opérations courtes. Un temps CPU faible par rapport
+au temps écoulé indique des attentes (disque, ordonnancement, etc.), sans
+identifier seul leur cause. Les blocs accumulés de lecture/SHA-256 n’ont pas
+ce compteur ; utiliser leur parent `inventory.hash_bytes`. Les anciens résumés
+restent lisibles et le champ est absent sur les plateformes non prises en
+charge. Ces mesures n’altèrent ni les données publiées ni les contrôles SQLite.
+
+`duration_us` et `total_us` incluent les sous-blocs ; `self_duration_us` et
+`self_us` soustraient les sous-blocs mesurés. Les durées utilisent une horloge
+monotone, indépendamment de l’horodatage civil. Les volumes des blocs suffixés
+`_bytes` sont des octets, ceux de `persist_source_rows` et `catalogue.items`
+sont des lignes ; les autres comptent les opérations ou fichiers du bloc.
+Le nombre d’appels et le maximum permettent de distinguer un grand nombre de
+petites opérations d’un fichier particulièrement coûteux.
+
+Le même journal accompagne construction, publication et nettoyage. Il reste
+présent après la suppression de `game-data/`, y compris en cas d’échec ou
+d’annulation. Le début des grandes étapes et des contrôles de tables est écrit
+immédiatement. Les événements par fichier sont tamponnés et vidés lors des
+notifications espacées d’une seconde ainsi qu’à la fin du travail, sans synchronisation disque
+pour chaque fichier. Un arrêt brutal peut laisser un bloc commencé sans fin ;
+le résumé correspond alors à la dernière session terminée.
+
+Le profilage couvre les empreintes des archives, leur montage et leurs fichiers,
+le contexte de clés, le déchiffrement, les tables décodées, les icônes et sprites,
+les packages de cartes, les familles normalisées, la compression des sources,
+les contrôles SQLite par table, les vérifications finales, la copie publiée et
+le nettoyage. Les mesures sont des temps écoulés, incluant I/O, attente et
+limitation de priorité pendant le jeu. Elles servent à sélectionner les blocs
+à étudier pour une parallélisation ; elles ne mesurent pas le temps CPU seul.
+
+Les deux inventaires complets des archives (avant et après la construction)
+calculent les SHA-256 avec deux workers maximum, ou un seul sur les machines
+ayant au plus deux processeurs logiques. Les fichiers sont traités par taille
+décroissante, par paires de tailles voisines, puis les résultats retrouvent
+l’ordre lexicographique initial. Chaque worker lit un fichier à la fois avec
+un tampon de 256 Kio ; les deux résultats en vol et les notifications de
+progression restent bornés. Les threads Windows utilisent une priorité CPU
+`THREAD_PRIORITY_LOWEST`, avec priorité d’E/S héritée, sans mode arrière-plan.
+
+La progression cumulée est transmise au coordinateur pendant les gros fichiers,
+et reste monotone ; les callbacks de l’application ne sont pas exécutés sur
+les workers. Le coordinateur vérifie l’annulation au plus toutes les 50 ms de
+son attente, tandis que les lecteurs la contrôlent entre tampons. Les threads
+sont rejoints avant tout retour d’erreur ou d’annulation ; une lecture système
+bloquée doit toujours se terminer. Les types, tailles et dates de modification
+sont contrôlés autour de chaque lecture, puis revérifiés après la collecte des
+résultats. Les liens symboliques restent refusés. Une modification détectée
+interdit de retourner un inventaire exploitable.
+
+`inventory.workers` indique les workers, fichiers, octets, tampons et politique
+d’ordonnancement. `inventory.wait_worker` mesure l’attente du coordinateur ;
+les durées par fichier se chevauchent entre workers, comme pour les textures.
+Le test ignoré `real_parallel_inventory_matches_serial`, avec
+`AETHERIS_TEST_CLIENT` pointant sur l’installation, compare les résultats complets
+avec un puis deux workers en lecture seule. Le deuxième passage peut bénéficier
+du cache disque ; le gain de l’import réel se mesure séparément dans les logs.
+
+Validation native Windows du 2 décembre 2026 : les 821 archives
+(89 467 567 291 octets) produisent exactement les mêmes tailles, chemins et
+SHA-256 avec un et deux workers. Un passage complet prend 61,833 s avec un
+worker puis 34,182 s avec deux (environ 45 % de moins). Les deux passages
+utilisent le même tri par taille et une priorité CPU réduite ; le second
+peut bénéficier du cache disque. Il s’agit du contrôle d’archives seul,
+pas d’une mesure de l’import complet.
+
+Les textures de cartes sont traitées par deux workers au maximum (un seul sur
+les machines ayant au plus deux processeurs logiques). L’inventaire d’archives
+et le mapping restent partagés en lecture ; seul le cache de noms est verrouillé.
+Chaque worker traite un package à la fois dans un dossier temporaire séparé.
+Le coordinateur fusionne les résultats dans l’ordre de l’inventaire, contrôle
+les doublons et applique les limites globales avant de résoudre les secteurs.
+Les dossiers `.texture-workers` sont supprimés à la fin ou en cas d’erreur.
+Les plafonds de dimensions, de chunks d’archives, de taille par PNG et de volume
+publié restent appliqués. La mémoire de travail augmente avec les deux packages
+simultanés, sans file d’attente de textures ou de résultats non bornée.
+
+Les sous-blocs `texture.*` séparent la lecture du package et du bulk, le
+décryptage, la décompression, le décodage des pixels, l’encodage PNG et l’écriture.
+Les durées `texture.io_bytes`, `texture.decrypt_bytes` et
+`texture.decompress_bytes` sont cumulées par chunk dans des événements
+`block_accumulated`, pour éviter un événement par bloc de compression. Leurs
+volumes sont des octets ; ceux du décodage et de l’encodage sont des pixels.
+Les sous-blocs `sprite.*` mesurent aussi la lecture PNG des atlas et l’encodage
+des sprites. `maps.wait_worker` mesure l’attente du coordinateur.
+
+Les sprites partagent désormais la résolution de leur atlas par identité
+d’export cuite : package cible et hash public, ou index local explicitement
+distinct. La résolution vérifie toujours les indices et dépendances du sprite ;
+le premier accès vérifie l’export réel et sa classe `Texture2D`. Les accès
+suivants évitent de relire ce package tant que l’atlas décodé reste en cache.
+Le cache d’identités contient au plus 32 entrées et est vidé avec le cache
+d’atlas existant (16 atlas, 64 Mio). Il ne conserve ni package supplémentaire
+ni nouveau tampon de pixels. `images.atlas_imports` consigne son activation,
+le nombre de réutilisations et les limites. Le traitement reste séquentiel.
+
+Le test ignoré `real_atlas_import_cache_preserves_images` reçoit
+`AETHERIS_TEST_CLIENT` et extrait les icônes et sprites sans puis avec
+réutilisation des imports.
+Il compare les octets de tous les PNG et manifestes, les alias, les comptes
+et les erreurs. Les dossiers temporaires sont supprimés à la fin ; les
+archives du jeu et la base publiée ne sont pas modifiées.
+Validation native Windows du 2 décembre 2026 : 17 211 fichiers identiques,
+dont les manifestes, 17 209 images disponibles, 2 447 sprites et 836 alias,
+avec les mêmes 629 erreurs d’assets. La réutilisation évite 2 315 relectures
+d’atlas ; le cumul séquentiel `images.sprite_package` passe de 23,094 s à
+2,517 s, et toute l’extraction icônes/sprites de 74,060 s à 41,139 s.
+Le second passage peut bénéficier du cache disque ; cette mesure ne prédit
+pas le gain sur l’import complet incluant les archives, cartes et SQLite.
+
+Les événements des workers gardent leur thread et leur horodatage d’origine,
+avec des identifiants de spans uniques pour toute l’exécution. Ils sont relayés
+au journal lors de la collecte : l’ordre des lignes peut différer de l’ordre
+chronologique. Les durées de workers se chevauchent entre elles et avec le temps
+du coordinateur ; leur somme n’est pas une durée totale d’import.
+
+Avant le changement de compression PNG, validation native Windows du 2 décembre
+2026 : l’extraction complète des cartes
+prend 109,987 s avec un worker et 63,762 s avec deux. Les 221 niveaux et les
+manifestes sont identiques entre les deux passages ; les 1 758 PNG correspondent
+octet pour octet au catalogue déjà publié (970 139 081 octets au total), sans
+erreur de texture ou de niveau. Ces mesures locales incluent le montage et les
+I/O ; le second passage peut bénéficier du cache disque et ne prédit pas le gain
+sur l’import complet ni sur d’autres machines.
+
+Les textures natives utilisent maintenant le niveau DEFLATE 3 avec le filtre
+Paeth, toujours sans perte. Les pixels RGBA, y compris les couleurs des pixels
+transparents, restent identiques ; les octets PNG et leurs SHA-256 changent.
+Les sprites découpés gardent leur encodeur actuel. La politique appliquée est
+journalisée dans `images.png_encoding` et participe à la révision du modèle.
+Les limites de 16 Mio par PNG, de 1 Gio par extraction et de 2 Gio pour le
+catalogue restent appliquées.
+
+Validation native Windows du 2 décembre 2026 sur les 7 727 PNG publiés : les
+pixels restent identiques pour les deux réglages. Pour les 1 758 cartes,
+l’encodage seul passe de 65,746 s à 30,113 s (environ 54 % de moins), et leur
+volume passe de 970 139 081 à 982 223 209 octets (+1,25 %), sous la limite de
+1 Gio. Cette mesure séquentielle sur les mêmes pixels ne prédit pas le temps
+de l’import complet, qui inclut deux workers, les archives et SQLite.
+
+Une extraction native complète avec ce réglage conserve 17 209 images
+d’interface, 2 447 sprites, 836 alias, 221 niveaux et 1 758 textures de cartes,
+avec les mêmes 629 erreurs de ressources préexistantes et aucune erreur de
+carte. Les sorties représentent 1 055 249 644 octets pour l’interface et
+982 223 209 octets pour les cartes, chacun sous son plafond de 1 Gio. Le test
+utilise un dossier temporaire supprimé après vérification ; il ne publie pas
+une nouvelle base dans le profil du joueur.
+
+Le test ignoré `real_png_compression_profiles` compare les réglages sur un
+catalogue ouvert en lecture seule. Sans option supplémentaire, il choisit
+quatre images par tranche de taille et famille (cartes/autres). Avec
+`AETHERIS_TEST_PNG_FULL=1`, il vérifie toutes les images. Pour comparer le
+réglage initial au réglage retenu :
+
+```powershell
+$env:AETHERIS_TEST_BASELINE_DB = "$env:LOCALAPPDATA\Aetheris\data.sqlite"
+$env:AETHERIS_TEST_PNG_FULL = "1"
+$env:AETHERIS_TEST_PNG_PROFILE = "comparison"
+cargo test --locked --profile profiling --lib --no-default-features real_png_compression_profiles -- --ignored --nocapture
+```
+
+Chaque encodage est décodé et comparé pixel par pixel. Les durées rapportées
+mesurent uniquement l’encodage, sans inclure les lectures SQLite et le décodage
+de vérification. La comparaison complète mesure aussi des sprites déjà découpés
+pour vérifier les pixels ; leurs résultats de recompression ne prédisent pas
+la taille du catalogue réel, puisque leur encodeur n’est pas changé dans le
+pipeline. Le gain total et la taille SQLite finale se mesurent sur un import
+complet ; les volumes des PNG ne suffisent pas à les déduire.
+
 ## Catalogues et rapports
 
 Sous `%LOCALAPPDATA%\Aetheris` :
@@ -109,6 +467,9 @@ Après publication réussie de la base et de ses métadonnées, le contenu de
 accessibles après ce nettoyage. Aucun catalogue supplémentaire n’est conservé
 au redémarrage : l’application ouvre directement `data.sqlite`. Une lecture
 suivante utilise cette base comme point de départ pour le suivi des changements.
+Si le catalogue précédent a disparu depuis son inspection, la construction
+continue sans historique et crée une base neuve. Un catalogue présent mais
+invalide reste une erreur ; le diagnostic de fichier absent indique son chemin.
 Les entrées temporaires et les rapports d’un traitement échoué restent
 consultables jusqu’à la prochaine publication réussie. Le répertoire de
 préparation SQLite reste plat pour respecter les limites de chemins Windows.

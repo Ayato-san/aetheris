@@ -13,21 +13,14 @@ fn list<'a>(r: &'a Value, k: &str) -> &'a [Value] {
 }
 fn icon(db: &Connection, reference: &str, images: &ImageIndex) -> Result<i64> {
     if let Some(id) = db
-        .query_row(
-            "SELECT id FROM catalogue_icons WHERE reference=?1",
-            [reference],
-            |r| r.get(0),
-        )
+        .prepare_cached("SELECT id FROM catalogue_icons WHERE reference=?1")?
+        .query_row([reference], |r| r.get(0))
         .optional()?
         && !images.searched
     {
         return Ok(id);
     }
-    let id: i64 = db.query_row(
-        "SELECT COALESCE((SELECT id FROM catalogue_icons WHERE reference=?1),(SELECT COALESCE(MAX(id),0)+1 FROM catalogue_icons))",
-        [reference],
-        |r| r.get(0),
-    )?;
+    let id: i64 = db.prepare_cached("SELECT COALESCE((SELECT id FROM catalogue_icons WHERE reference=?1),(SELECT COALESCE(MAX(id),0)+1 FROM catalogue_icons))")?.query_row([reference],|r| r.get(0))?;
     let lookup = reference.to_lowercase();
     let candidates = images
         .files
@@ -46,7 +39,7 @@ fn icon(db: &Connection, reference: &str, images: &ImageIndex) -> Result<i64> {
             }
             for path in &paths[1..] {
                 if fs::metadata(path)?.len() != data.len() as u64 || read(path)? != data {
-                    db.execute("INSERT INTO catalogue_icons VALUES(?1,?2,NULL,NULL,'ambiguous',NULL) ON CONFLICT(id) DO UPDATE SET image=NULL,mime_type=NULL,image_state='ambiguous',image_sha256=NULL", params![id, reference])?;
+                    db.prepare_cached("INSERT INTO catalogue_icons VALUES(?1,?2,NULL,NULL,'ambiguous',NULL) ON CONFLICT(id) DO UPDATE SET image=NULL,mime_type=NULL,image_state='ambiguous',image_sha256=NULL")?.execute(params![id, reference])?;
                     return Ok(id);
                 }
             }
@@ -75,10 +68,7 @@ fn icon(db: &Connection, reference: &str, images: &ImageIndex) -> Result<i64> {
         ),
     };
     let sha = data.as_ref().map(|b| hash(b));
-    db.execute(
-        "INSERT INTO catalogue_icons VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET image=excluded.image,mime_type=excluded.mime_type,image_state=excluded.image_state,image_sha256=excluded.image_sha256",
-        params![id, reference, data, mime, state, sha],
-    )?;
+    db.prepare_cached("INSERT INTO catalogue_icons VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET image=excluded.image,mime_type=excluded.mime_type,image_state=excluded.image_state,image_sha256=excluded.image_sha256")?.execute(params![id, reference, data, mime, state, sha])?;
     Ok(id)
 }
 pub(super) struct ImageIndex {
@@ -211,16 +201,14 @@ fn ui_sprites(
             return Err(invalid("duplicate UI sprite reference").into());
         }
         let image = icon(db, reference, images)?;
-        db.execute(
-            "INSERT INTO ui_sprites VALUES(?1,?2,?3,?4,?5)",
-            params![
+        db.prepare_cached("INSERT INTO ui_sprites VALUES(?1,?2,?3,?4,?5)")?
+            .execute(params![
                 id,
                 asset,
                 image,
                 number(sprite, "width"),
                 number(sprite, "height")
-            ],
-        )?;
+            ])?;
     }
     for alias in aliases {
         let reference = string(&alias["reference"])
@@ -228,19 +216,14 @@ fn ui_sprites(
         let id = ids
             .get(reference)
             .ok_or_else(|| invalid("UI sprite alias target missing"))?;
-        db.execute(
-            "INSERT INTO ui_sprite_aliases VALUES(?1,?2,?3)",
-            params![
+        db.prepare_cached("INSERT INTO ui_sprite_aliases VALUES(?1,?2,?3)")?
+            .execute(params![
                 string(&alias["table"]).ok_or_else(|| invalid("missing UI sprite table"))?,
                 string(&alias["key"]).ok_or_else(|| invalid("missing UI sprite key"))?,
                 id
-            ],
-        )?;
+            ])?;
     }
-    let available: i64 = db.query_row(
-        "SELECT COUNT(*) FROM ui_sprites s JOIN catalogue_icons i ON i.id=s.icon_id WHERE i.image_state='available'",
-        [], |r| r.get(0),
-    )?;
+    let available: i64 = db.prepare_cached("SELECT COUNT(*) FROM ui_sprites s JOIN catalogue_icons i ON i.id=s.icon_id WHERE i.image_state='available'")?.query_row([],|r| r.get(0))?;
     coverage(
         db,
         "ui.sprites",
@@ -276,41 +259,34 @@ fn item_backgrounds(db: &Connection, images: &ImageIndex) -> Result<()> {
     ] {
         let source = format!("EItemGrade::{grade}");
         let rarity: Option<i64> = db
-            .query_row(
-                "SELECT id FROM rarities WHERE rarity_source=?1",
-                [&source],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT id FROM rarities WHERE rarity_source=?1")?
+            .query_row([&source], |r| r.get(0))
             .optional()?;
         let rarity = if let Some(id) = rarity {
             id
         } else {
             // Grade metadata can exist without an item of that grade (e.g. Mythic).
-            let id: i64 = db.query_row("SELECT COALESCE(MAX(id),0)+1 FROM rarities", [], |r| {
-                r.get(0)
-            })?;
+            let id: i64 = db
+                .prepare_cached("SELECT COALESCE(MAX(id),0)+1 FROM rarities")?
+                .query_row([], |r| r.get(0))?;
             let name: Option<String> = db
-                .query_row(
+                .prepare_cached(
                     "SELECT name_en FROM catalogue_labels WHERE enum_type='EItemGrade' AND code=?1",
-                    [grade],
-                    |r| r.get(0),
-                )
+                )?
+                .query_row([grade], |r| r.get(0))
                 .optional()?
                 .flatten();
-            db.execute(
-                "INSERT INTO rarities VALUES(?1,?2,?3)",
-                params![id, name.as_deref().unwrap_or(grade), source],
-            )?;
+            db.prepare_cached("INSERT INTO rarities VALUES(?1,?2,?3)")?
+                .execute(params![id, name.as_deref().unwrap_or(grade), source])?;
             id
         };
         let mut ids = Vec::new();
         for (prefix, wide) in [("UT_ItemTooltipGrade_", true), ("UT_SlotGrade_", false)] {
             let reference = format!("UI/Resource/Texture/ETC/{prefix}{grade}");
             let id = icon(db, &reference, images)?;
-            let bytes: Option<Vec<u8>> =
-                db.query_row("SELECT image FROM catalogue_icons WHERE id=?1", [id], |r| {
-                    r.get(0)
-                })?;
+            let bytes: Option<Vec<u8>> = db
+                .prepare_cached("SELECT image FROM catalogue_icons WHERE id=?1")?
+                .query_row([id], |r| r.get(0))?;
             if let Some(bytes) = bytes {
                 if bytes.len() < 24 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
                     return Err(invalid("item background must be PNG").into());
@@ -324,10 +300,8 @@ fn item_backgrounds(db: &Connection, images: &ImageIndex) -> Result<()> {
             }
             ids.push(id);
         }
-        db.execute(
-            "INSERT INTO item_backgrounds VALUES(?1,?2,?3)",
-            params![rarity, ids[0], ids[1]],
-        )?;
+        db.prepare_cached("INSERT INTO item_backgrounds VALUES(?1,?2,?3)")?
+            .execute(params![rarity, ids[0], ids[1]])?;
     }
     coverage(
         db,
@@ -365,10 +339,8 @@ fn stat_formats(db: &Connection, batch: &BTreeMap<String, TableProbe>) -> Result
             }
         };
         let id = dictionary(db, "stats", code)?;
-        db.execute(
-            "UPDATE stats SET expression_format=?1 WHERE id=?2",
-            params![format, id],
-        )?;
+        db.prepare_cached("UPDATE stats SET expression_format=?1 WHERE id=?2")?
+            .execute(params![format, id])?;
     }
     coverage(
         db,
@@ -399,10 +371,8 @@ pub(super) fn attach_icon(
         return Ok(None);
     };
     let key = icon(db, reference, images)?;
-    db.execute(
-        "INSERT INTO catalogue_entity_icons VALUES(?1,?2,?3)",
-        params![family, id, key],
-    )?;
+    db.prepare_cached("INSERT INTO catalogue_entity_icons VALUES(?1,?2,?3)")?
+        .execute(params![family, id, key])?;
     Ok(Some(key))
 }
 pub(super) fn text_state(
@@ -432,10 +402,8 @@ pub(super) fn text_state(
     } else {
         "missing"
     };
-    db.execute(
-        "INSERT INTO catalogue_texts VALUES(?1,?2,?3,?4,?5,?6)",
-        params![family, id, field, key, en_state, state],
-    )?;
+    db.prepare_cached("INSERT INTO catalogue_texts VALUES(?1,?2,?3,?4,?5,?6)")?
+        .execute(params![family, id, field, key, en_state, state])?;
     Ok(())
 }
 pub(super) fn write(
@@ -444,17 +412,20 @@ pub(super) fn write(
     en: &Localization,
     loc: &Localization,
     image_dir: Option<&Path>,
+    control: &mut crate::game_data::reader::Control<'_>,
 ) -> Result<()> {
-    let images = image_index(image_dir)?;
-    ui_sprites(
-        db,
-        image_dir,
-        &images,
-        batch
-            .get("Item")
-            .map(|t| t.mapping_sha256.as_str())
-            .unwrap_or(""),
-    )?;
+    let images = control.measure("relations.image_index", None, 1, |_| image_index(image_dir))?;
+    control.measure("relations.ui_sprites", None, 1, |_| {
+        ui_sprites(
+            db,
+            image_dir,
+            &images,
+            batch
+                .get("Item")
+                .map(|t| t.mapping_sha256.as_str())
+                .unwrap_or(""),
+        )
+    })?;
     for row in rows(batch, "CurrencyInfo") {
         let (Some(category), Some(reference)) = (
             string(&row["CurrencyCategory"]),
@@ -463,11 +434,8 @@ pub(super) fn write(
             continue;
         };
         let id: Option<i64> = db
-            .query_row(
-                "SELECT id FROM sell_currencies WHERE sell_currency_type=?1",
-                [category],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT id FROM sell_currencies WHERE sell_currency_type=?1")?
+            .query_row([category], |r| r.get(0))
             .optional()?;
         if let Some(id) = id {
             attach_icon(db, "sell_currencies", id, Some(reference), &images)?;
@@ -486,14 +454,18 @@ pub(super) fn write(
         ) else {
             continue;
         };
-        db.execute(
-            "INSERT INTO catalogue_labels VALUES(?1,?2,?3,?4,?5)",
-            params![ty, code, key, text(en, Some(key)), text(loc, Some(key))],
-        )?;
+        db.prepare_cached("INSERT INTO catalogue_labels VALUES(?1,?2,?3,?4,?5)")?
+            .execute(params![
+                ty,
+                code,
+                key,
+                text(en, Some(key)),
+                text(loc, Some(key))
+            ])?;
     }
     // Keep the source enum unchanged and derive the English display name from
     // the client's translation table, never from a hand-written grade mapping.
-    db.execute("UPDATE rarities SET rarity=COALESCE((SELECT l.name_en FROM catalogue_labels l WHERE l.enum_type='EItemGrade' AND 'EItemGrade::'||l.code=rarities.rarity_source),rarity)", [])?;
+    db.prepare_cached("UPDATE rarities SET rarity=COALESCE((SELECT l.name_en FROM catalogue_labels l WHERE l.enum_type='EItemGrade' AND 'EItemGrade::'||l.code=rarities.rarity_source),rarity)")?.execute([])?;
     item_backgrounds(db, &images)?;
     stat_formats(db, batch)?;
     // StatName keys are supplied by the client localization, independently of EnumString.
@@ -505,21 +477,15 @@ pub(super) fn write(
             continue;
         };
         let localized = loc.entries.get(key);
-        db.execute(
-            "INSERT INTO catalogue_labels VALUES('EStat',?1,?2,?3,?4)",
-            params![code, key, english, localized],
-        )?;
-        db.execute(
-            "UPDATE stats SET name_en=?1,name_localized=?2 WHERE code=?3",
-            params![english, localized, format!("EStat::{code}")],
-        )?;
+        db.prepare_cached("INSERT INTO catalogue_labels VALUES('EStat',?1,?2,?3,?4)")?
+            .execute(params![code, key, english, localized])?;
+        db.prepare_cached("UPDATE stats SET name_en=?1,name_localized=?2 WHERE code=?3")?
+            .execute(params![english, localized, format!("EStat::{code}")])?;
     }
     for r in items {
         let id = number(r, "ID").ok_or_else(|| invalid("invalid item ID"))?;
-        db.execute(
-            "INSERT INTO item_details VALUES(?1,?2)",
-            params![id, number(r, "PermitLevelMin"),],
-        )?;
+        db.prepare_cached("INSERT INTO item_details VALUES(?1,?2)")?
+            .execute(params![id, number(r, "PermitLevelMin"),])?;
         attach_icon(db, "items", id, string(&r["IconRes"]), &images)?;
         for (field, source) in [("name", "Desc"), ("description", "DescLong")] {
             text_state(db, "items", id, field, string(&r[source]["Key"]), en, loc)?;
@@ -541,10 +507,8 @@ pub(super) fn write(
                     });
                     if value == Some(false) {
                         let flag = dictionary(db, "flags", code)?;
-                        db.execute(
-                            "INSERT INTO item_false_flags VALUES(?1,?2)",
-                            params![id, flag],
-                        )?;
+                        db.prepare_cached("INSERT INTO item_false_flags VALUES(?1,?2)")?
+                            .execute(params![id, flag])?;
                     }
                 }
             }
@@ -558,7 +522,7 @@ pub(super) fn write(
         ) else {
             continue;
         };
-        db.execute("INSERT OR IGNORE INTO item_category_filters SELECT c.id,?1 FROM item_categories c JOIN item_families f ON f.id=c.family_id WHERE c.code=?2 AND f.code=?3",params![filter,category,family.strip_prefix("EItemType::").unwrap_or(family)])?;
+        db.prepare_cached("INSERT OR IGNORE INTO item_category_filters SELECT c.id,?1 FROM item_categories c JOIN item_families f ON f.id=c.family_id WHERE c.code=?2 AND f.code=?3")?.execute(params![filter,category,family.strip_prefix("EItemType::").unwrap_or(family)])?;
     }
     for (pos, r) in rows(batch, "ItemSet").iter().enumerate() {
         let Some(code) = string(&r["SetName"]) else {
@@ -566,48 +530,38 @@ pub(super) fn write(
         };
         let id = dictionary(db, "sets", code)?;
         let key = string(&r["SetNameDesc"]["Key"]);
-        db.execute(
-            "INSERT INTO item_set_definitions VALUES(?1,?2,?3,?4,?5,?6)",
-            params![
+        db.prepare_cached("INSERT INTO item_set_definitions VALUES(?1,?2,?3,?4,?5,?6)")?
+            .execute(params![
                 id,
                 pos as i64,
                 text(en, key),
                 text(loc, key),
                 string(&r["SetType"]),
                 string(&r["SetIconRes"])
-            ],
-        )?;
+            ])?;
         for reference in list(r, "SetItems").iter().filter_map(Value::as_str) {
-            db.execute(
-                "INSERT INTO item_set_members VALUES(?1,?2,?3,?4)",
-                params![
+            db.prepare_cached("INSERT INTO item_set_members VALUES(?1,?2,?3,?4)")?
+                .execute(params![
                     id,
                     pos as i64,
                     reference,
                     item_names.get(reference).copied()
-                ],
-            )?;
+                ])?;
         }
     }
     for (pos, r) in rows(batch, "ItemSetEffect").iter().enumerate() {
         if let Some(code) = string(&r["SetName"]) {
             let id = dictionary(db, "sets", code)?;
-            db.execute(
-                "INSERT INTO item_set_bonuses VALUES(?1,?2,?3,?4)",
-                params![
+            db.prepare_cached("INSERT INTO item_set_bonuses VALUES(?1,?2,?3,?4)")?
+                .execute(params![
                     id,
                     pos as i64,
                     number(r, "SetEquipCount"),
                     number(r, "OptAbnormalId").filter(|n| *n != 0)
-                ],
-            )?;
+                ])?;
         }
     }
-    let invalid_sets: i64 = db.query_row(
-        "SELECT count(*) FROM (SELECT item_id FROM item_sets GROUP BY item_id HAVING count(*)>1)",
-        [],
-        |r| r.get(0),
-    )?;
+    let invalid_sets: i64 = db.prepare_cached("SELECT count(*) FROM (SELECT item_id FROM item_sets GROUP BY item_id HAVING count(*)>1)")?.query_row([],|r| r.get(0))?;
     if invalid_sets > 0 {
         coverage(
             db,
@@ -623,11 +577,26 @@ pub(super) fn write(
             "at most one set reference per item; definitions/bonuses retained independently",
         )?;
     }
-    progression(db, batch, items)?;
-    obtaining::write(db, batch)?;
-    rewards(db, batch, items, &item_names)?;
-    relations::write(db, batch, en, loc)?;
-    dungeon_rewards::write(db, batch, en, loc)?;
+    control.check()?;
+    control.measure("relations.progression", None, 1, |_| {
+        progression(db, batch, items)
+    })?;
+    control.check()?;
+    control.measure("relations.obtaining", None, 1, |_| {
+        obtaining::write(db, batch)
+    })?;
+    control.check()?;
+    control.measure("relations.rewards", None, 1, |_| {
+        rewards(db, batch, items, &item_names)
+    })?;
+    control.check()?;
+    control.measure("relations.item_relations", None, 1, |_| {
+        relations::write(db, batch, en, loc)
+    })?;
+    control.check()?;
+    control.measure("relations.dungeon_rewards", None, 1, |_| {
+        dungeon_rewards::write(db, batch, en, loc)
+    })?;
     let texts: BTreeMap<_, _> = rows(batch, "SkillString")
         .iter()
         .filter_map(|r| Some((string(&r["Name"])?, r)))
@@ -658,24 +627,24 @@ pub(super) fn write(
         let name = t.and_then(|r| string(&r["DescName"]["Key"]));
         let desc = t.and_then(|r| string(&r["DescEffect"]["Key"]));
         let icon = attach_icon(db, "abnormals", id, string(&r["AbnormalIcon"]), &images)?;
-        db.execute(
+        db.prepare_cached(
             "INSERT INTO skill_abnormals VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-            params![
-                id,
-                text(en, name),
-                text(loc, name),
-                text(en, desc),
-                text(loc, desc),
-                string(&r["AbnormalType"]),
-                string(&r["DisplayCategory"]),
-                string(&r["SkillDamageType"]),
-                number(r, "AbnormalEffectLevelMax"),
-                number(r, "AbnormalOverlapCount"),
-                string(&r["AbnormalOverlapTimeType"]),
-                string(&r["AbnormalReplaceType"]),
-                icon
-            ],
-        )?;
+        )?
+        .execute(params![
+            id,
+            text(en, name),
+            text(loc, name),
+            text(en, desc),
+            text(loc, desc),
+            string(&r["AbnormalType"]),
+            string(&r["DisplayCategory"]),
+            string(&r["SkillDamageType"]),
+            number(r, "AbnormalEffectLevelMax"),
+            number(r, "AbnormalOverlapCount"),
+            string(&r["AbnormalOverlapTimeType"]),
+            string(&r["AbnormalReplaceType"]),
+            icon
+        ])?;
         text_state(db, "abnormals", id, "name", name, en, loc)?;
         text_state(db, "abnormals", id, "description", desc, en, loc)?;
     }
@@ -715,9 +684,9 @@ pub(super) fn write(
                     .filter(|v| *v > 0)
                 {
                     let resolved = db
-                        .prepare("SELECT 1 FROM skill_abnormals WHERE id=?1")?
+                        .prepare_cached("SELECT 1 FROM skill_abnormals WHERE id=?1")?
                         .exists([id])?;
-                    db.execute("INSERT OR IGNORE INTO skill_abnormal_links VALUES(?1,?2,?3,?4,?5,'candidate')",params![kind,number(row,"ID"),pos as i64,id,resolved])?;
+                    db.prepare_cached("INSERT OR IGNORE INTO skill_abnormal_links VALUES(?1,?2,?3,?4,?5,'candidate')")?.execute(params![kind,number(row,"ID"),pos as i64,id,resolved])?;
                 }
             }
         }
@@ -797,17 +766,17 @@ fn progression(
                 && let Some(entries) = groups.get(group)
             {
                 for (pos, row) in entries {
-                    db.execute(
+                    db.prepare_cached(
                         "INSERT INTO item_progression_links VALUES(?1,?2,?3,?4,?5,?6)",
-                        params![
-                            number(item, "ID"),
-                            source,
-                            *pos as i64,
-                            field,
-                            group,
-                            number(row, "Level").or_else(|| number(row, "CurrentLevel"))
-                        ],
-                    )?;
+                    )?
+                    .execute(params![
+                        number(item, "ID"),
+                        source,
+                        *pos as i64,
+                        field,
+                        group,
+                        number(row, "Level").or_else(|| number(row, "CurrentLevel"))
+                    ])?;
                 }
             }
         }
@@ -818,7 +787,7 @@ fn progression(
         .enumerate()
         .filter_map(|(pos, row)| string(&row["Name"]).map(|name| (name, pos)))
         .collect();
-    let references=db.prepare("SELECT item_id,source_name,source_row FROM item_progression_links WHERE (source_name='ExceedEnchant' AND source_field='ExceedEnchantGroup') OR (source_name='ItemSurpass' AND source_field='SurpassGroup') ORDER BY item_id,source_name,source_row")?
+    let references=db.prepare_cached("SELECT item_id,source_name,source_row FROM item_progression_links WHERE (source_name='ExceedEnchant' AND source_field='ExceedEnchantGroup') OR (source_name='ItemSurpass' AND source_field='SurpassGroup') ORDER BY item_id,source_name,source_row")?
         .query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut missing = 0;
     for (id, source, pos) in references {
@@ -827,7 +796,7 @@ fn progression(
             if let Some(stat_pos) = additional.get(key) {
                 // One dependency can serve several progression levels. The
                 // original parent rows retain their individual level/context.
-                db.execute("INSERT INTO item_progression_links VALUES(?1,'AdditionalStat',?2,'AdditionalStatName',?3,?4) ON CONFLICT(item_id,source_name,source_row,source_field) DO UPDATE SET level=CASE WHEN level IS excluded.level THEN level ELSE NULL END",params![id,*stat_pos as i64,key,number(row,"CurrentLevel")])?;
+                db.prepare_cached("INSERT INTO item_progression_links VALUES(?1,'AdditionalStat',?2,'AdditionalStatName',?3,?4) ON CONFLICT(item_id,source_name,source_row,source_field) DO UPDATE SET level=CASE WHEN level IS excluded.level THEN level ELSE NULL END")?.execute(params![id,*stat_pos as i64,key,number(row,"CurrentLevel")])?;
             } else {
                 missing += 1;
             }
@@ -892,7 +861,7 @@ fn rewards(
                     } else {
                         owners.into_iter().map(Some).collect()
                     } {
-                        db.execute("INSERT INTO item_rewards VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",params![table,pos as i64,format!("{field}/{slot}/owner/{}",owner.map_or(String::new(),|n|n.to_string())),owner,group,mode,result_kind,reference,if result_kind=="item"{names.get(reference).copied()}else{None},min,max,raw])?;
+                        db.prepare_cached("INSERT INTO item_rewards VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)")?.execute(params![table,pos as i64,format!("{field}/{slot}/owner/{}",owner.map_or(String::new(),|n|n.to_string())),owner,group,mode,result_kind,reference,if result_kind=="item"{names.get(reference).copied()}else{None},min,max,raw])?;
                     }
                 }
             }
