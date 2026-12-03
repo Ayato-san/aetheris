@@ -295,7 +295,12 @@ impl Context {
 /// replacement; this does not change the active-catalogue selection of #44/46.
 pub fn export(request: &Request, output: &Path, control: &mut Control<'_>) -> Result<Summary> {
     control.check()?;
-    let context = Context::open(request)?;
+    let context = control.measure(
+        "catalogue.prepare_contract",
+        request.prepared.to_str(),
+        1,
+        |_| Context::open(request),
+    )?;
     let mut ancestor = output;
     while !ancestor.exists() {
         ancestor = ancestor

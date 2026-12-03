@@ -1,7 +1,7 @@
 use super::tests::{add, batch, item, project};
 use super::*;
 use serde_json::json;
-fn fixture() -> BTreeMap<String, TableProbe> {
+pub(super) fn fixture() -> BTreeMap<String, TableProbe> {
     let mut data = batch(vec![item(1)]);
     for (name, values) in [
         (
@@ -318,6 +318,107 @@ fn hierarchy_keeps_unknown_words_and_missing_ids_without_converting_them_to_rate
         )
         .unwrap(),
         99
+    );
+}
+
+#[test]
+fn hierarchy_positions_span_source_rows_and_restart_for_each_asset() {
+    let mut data = fixture();
+    let row = json!({"MapId":20,"Subzones":[{"SubzoneId":30,"Groups":[{"NpcTypeOrdinal":99,"Npcs":[{"NpcId":60,"Items":[{"ItemId":1,"UnknownWord":500},{"ItemId":999,"UnknownWord":0}]},{"NpcId":999,"Items":[]}]}]}]});
+    let empty = json!({"MapId":20,"Subzones":[]});
+    add(
+        &mut data,
+        "MapDataHierarchy/a",
+        vec![
+            empty.clone(),
+            row.clone(),
+            empty.clone(),
+            row.clone(),
+            empty,
+        ],
+    );
+    add(&mut data, "MapDataHierarchy/b", vec![row]);
+    let (db, _) = project(&data, None, "100", "fr-FR");
+    let mut query = db.prepare("SELECT a.source_path,h.position,h.map_id,h.subzone_id,h.npc_id,h.item_id,h.unknown_word FROM world_hierarchy_entries h JOIN world_map_assets a ON a.id=h.map_asset_id ORDER BY a.source_path,h.position").unwrap();
+    let actual = query
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+                r.get::<_, Option<i64>>(6)?,
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    let mut expected = Vec::new();
+    for (name, count) in [("a", 6), ("b", 3)] {
+        for position in 0..count {
+            let (npc, item, word) = match position % 3 {
+                0 => (Some(60), Some(1), Some(500)),
+                1 => (Some(60), None, Some(0)),
+                _ => (None, None, None),
+            };
+            expected.push((
+                format!("MapDataHierarchy/{name}.bin"),
+                position,
+                Some(20),
+                Some(30),
+                npc,
+                item,
+                word,
+            ));
+        }
+    }
+    assert_eq!(actual, expected);
+    // Rebuilding the same hierarchy for a later client must not mark changes.
+    let (_, summary) = project(&data, Some(&db), "200", "fr-FR");
+    assert_eq!(summary.modified, 0);
+    assert_eq!(summary.added, 0);
+    assert_eq!(summary.deleted, 0);
+}
+
+#[test]
+#[ignore = "requires AETHERIS_TEST_CATALOGUE; projects the real hierarchy in memory without modifying the published database"]
+fn real_hierarchy_preserves_source_entries() {
+    let path = std::env::var_os("AETHERIS_TEST_CATALOGUE").unwrap();
+    let reference = Connection::open_with_flags(
+        std::path::PathBuf::from(path),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let name = "MapDataHierarchy/MapDataHierarchy";
+    let source = source_rows(&reference, name).unwrap();
+    let source_count = source.len();
+    let mut data = fixture();
+    add(&mut data, name, source);
+    let started = std::time::Instant::now();
+    let (db, _) = project(&data, None, "100", "fr-FR");
+    let seconds = started.elapsed().as_secs_f64();
+    let entries = |db: &Connection| {
+        // Compare source values and positions; the small fixture deliberately
+        // does not contain all real maps, creatures and items for resolution.
+        let mut query = db.prepare("SELECT h.position,h.map_reference,h.subzone_reference,h.npc_type_ordinal,h.npc_reference,h.item_reference,h.unknown_word FROM world_hierarchy_entries h JOIN world_map_assets a ON a.id=h.map_asset_id WHERE a.source_path=?1 ORDER BY position").unwrap();
+        query
+            .query_map([format!("{name}.bin")], |r| {
+                (0..7)
+                    .map(|i| r.get::<_, rusqlite::types::Value>(i))
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    let actual = entries(&db);
+    assert!(!actual.is_empty());
+    assert_eq!(actual, entries(&reference));
+    eprintln!(
+        "Hierarchy: {source_count} source rows, {} identical entries, projection {seconds:.6}s",
+        actual.len()
     );
 }
 

@@ -307,6 +307,18 @@ fn invalidate_active(
     Ok(())
 }
 
+fn timing_directory(store: &Path) -> PathBuf {
+    store.parent().unwrap().join("logs/game-data")
+}
+fn timing_run(task: &Task) -> Option<String> {
+    let run = match task {
+        Task::Build { run, .. } => run.as_str(),
+        Task::Activate(c) => c.path.file_stem()?.to_str()?,
+        _ => return None,
+    };
+    (run.len() == 32 && run.bytes().all(|b| b.is_ascii_hexdigit())).then(|| run.to_owned())
+}
+
 fn remember_activation(store: &Path, prefs: &mut Preferences, cache: &Catalogue) -> Result<()> {
     crate::engine_ini::storage::atomic_replace(
         &super::metadata_path(store, "active.json"),
@@ -679,7 +691,29 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                         remember_activation(store, &mut prefs, &cache)?;
                         message = cache.notice();
                         active = Some(cache);
-                        if let Err(error) = disk::clear_working_directory(store) {
+                        let mut journal = timing_run(&finished.task).and_then(|run| {
+                            game_data::timing::Journal::open(&timing_directory(store), &run, true)
+                                .ok()
+                        });
+                        let cancel = AtomicBool::new(false);
+                        let mut events = |event| {
+                            if let Some(j) = journal.as_mut() {
+                                j.record(event);
+                            }
+                        };
+                        let result = Control::new(&cancel, &mut |_| {})
+                            .with_timing(&mut events)
+                            .measure("local.cleanup", None, 1, |_| {
+                                disk::clear_working_directory(store)
+                            });
+                        if let Some(journal) = journal {
+                            let _ = journal.finish(if result.is_ok() {
+                                "complete"
+                            } else {
+                                "cleanup_failed"
+                            });
+                        }
+                        if let Err(error) = result {
                             message.push_str(&format!(" · Nettoyage incomplet : {error}"));
                         }
                     }
@@ -819,6 +853,15 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                 let handle = thread::Builder::new()
                     .name("catalogue-worker".into())
                     .spawn(move || {
+                        let mut journal = timing_run(&task_worker).and_then(|run| {
+                            let directory = timing_directory(&store);
+                            let append = !matches!(task_worker, Task::Build { .. });
+                            if append && !game_data::timing::Journal::path(&directory, &run).is_file() { return None; }
+                            match game_data::timing::Journal::open(&directory, &run, append) {
+                                Ok(journal) => Some(journal),
+                                Err(error) => { eprintln!("Unable to create extraction timings: {error}"); None }
+                            }
+                        });
                         let started = Instant::now();
                         let mut step_started = started;
                         let mut last_step = None;
@@ -863,13 +906,16 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                                 last = Instant::now();
                             }
                         };
-                        let result = disk::priority().and_then(|_| {
-                            execute(
-                                &store,
-                                task_worker,
-                                &mut Control::new(&cancel, &mut progress),
-                            )
+                        let block = if matches!(task_worker, Task::Build { .. }) { "local.build" } else { "local.publish" };
+                        let mut events = |event| { if let Some(journal) = journal.as_mut() { journal.record(event); } };
+                        let mut control = Control::new(&cancel, &mut progress).with_timing(&mut events);
+                        let result = disk::priority(&mut control).and_then(|_| {
+                            control.measure(block, None, 1, |control| execute(&store, task_worker, control))
                         });
+                        if let Some(journal) = journal {
+                            let status = if cancel.load(Ordering::Acquire) { "cancelled" } else if matches!(&result, Err(_) | Ok(Output::Built(Err(_)))) { "failed" } else if block == "local.build" { "built" } else { "published" };
+                            if let Err(error) = journal.finish(status) { eprintln!("Unable to finish extraction timings: {error}"); }
+                        }
                         if let Some(log) = log.as_mut() {
                             use std::io::Write;
                             let _ = writeln!(log, "{}", serde_json::json!({
@@ -1258,6 +1304,27 @@ mod tests {
                 .is_some_and(|f| f.kind == FailureKind::Identity)
         });
         assert!(failed.report.as_ref().unwrap().is_file());
+        let run = failed
+            .report
+            .as_ref()
+            .unwrap()
+            .file_stem()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let timing = fs::read_to_string(game_data::timing::Journal::path(
+            &timing_directory(&store),
+            run,
+        ))
+        .unwrap();
+        assert!(timing.contains("local.build"));
+        assert!(timing.contains("block_finished"));
+        let summary: serde_json::Value = serde_json::from_slice(
+            &fs::read(timing_directory(&store).join(format!("extraction-{run}.summary.json")))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(summary["status"], "failed");
         service.send(Command::Report);
         let report = wait(&service, |s| s.report_text.is_some());
         let report_text = report.report_text.unwrap();

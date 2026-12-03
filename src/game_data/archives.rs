@@ -151,48 +151,53 @@ pub fn extract_data_with_control(
             .replace('\\', "/");
         control.emit(Phase::Mount, n, paths.len(), Some(&relative))?;
         let index = mounted.len();
-        let result = (|| -> io::Result<Mounted> {
-            if path
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("pak"))
-            {
-                let archive = Pak::open(path, Some(key))?;
-                for name in &archive.deleted {
-                    selected.remove(name);
-                }
-                for (name, entry) in &archive.entries {
-                    if wanted(name) {
-                        selected.insert(name.clone(), Location::Pak(index, entry.clone()));
+        let result = control.measure(
+            "archives.mount_file",
+            Some(&relative),
+            1,
+            |_| -> io::Result<Mounted> {
+                if path
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("pak"))
+                {
+                    let archive = Pak::open(path, Some(key))?;
+                    for name in &archive.deleted {
+                        selected.remove(name);
                     }
-                }
-                report.containers.push(Container {
-                    path: relative.clone(),
-                    format: "pak_v11".into(),
-                    named_files: archive.entries.len(),
-                    toc_sha256: None,
-                    signatures_verified: false,
-                });
-                Ok(Mounted::Pak(archive))
-            } else {
-                let archive = iostore::IoStore::open(path, Some(key))?;
-                for (name, chunk) in &archive.files {
-                    if wanted(name) {
-                        selected.insert(
-                            name.to_lowercase(),
-                            Location::IoStore(index, *chunk, name.clone()),
-                        );
+                    for (name, entry) in &archive.entries {
+                        if wanted(name) {
+                            selected.insert(name.clone(), Location::Pak(index, entry.clone()));
+                        }
                     }
+                    report.containers.push(Container {
+                        path: relative.clone(),
+                        format: "pak_v11".into(),
+                        named_files: archive.entries.len(),
+                        toc_sha256: None,
+                        signatures_verified: false,
+                    });
+                    Ok(Mounted::Pak(archive))
+                } else {
+                    let archive = iostore::IoStore::open(path, Some(key))?;
+                    for (name, chunk) in &archive.files {
+                        if wanted(name) {
+                            selected.insert(
+                                name.to_lowercase(),
+                                Location::IoStore(index, *chunk, name.clone()),
+                            );
+                        }
+                    }
+                    report.containers.push(Container {
+                        path: relative.clone(),
+                        format: "iostore_v5".into(),
+                        named_files: archive.files.len(),
+                        toc_sha256: Some(archive.summary().toc_sha256),
+                        signatures_verified: false,
+                    });
+                    Ok(Mounted::IoStore(archive))
                 }
-                report.containers.push(Container {
-                    path: relative.clone(),
-                    format: "iostore_v5".into(),
-                    named_files: archive.files.len(),
-                    toc_sha256: Some(archive.summary().toc_sha256),
-                    signatures_verified: false,
-                });
-                Ok(Mounted::IoStore(archive))
-            }
-        })();
+            },
+        );
         match result {
             Ok(archive) => mounted.push(archive),
             Err(error) => {
@@ -214,22 +219,29 @@ pub fn extract_data_with_control(
             Location::IoStore(i, _, p) => (*i, p.as_str()),
         };
         control.emit(Phase::Extract, n, total, Some(path))?;
-        let result = (|| -> io::Result<Extracted> {
-            let bytes = match (&mounted[index], &location) {
-                (Mounted::Pak(p), Location::Pak(_, e)) => p.read(e)?,
-                (Mounted::IoStore(s), Location::IoStore(_, chunk, _)) => s.read_chunk(*chunk)?,
-                _ => return Err(invalid("archive entry backend mismatch")),
-            };
-            control.check()?;
-            let destination = destination(&output, Path::new(path))?;
-            crate::engine_ini::storage::atomic_replace(&destination, &bytes, None)?;
-            Ok(Extracted {
-                path: path.to_owned(),
-                container: report.containers[index].path.clone(),
-                size: bytes.len() as u64,
-                sha256: hex::encode(sha2::Sha256::digest(&bytes)),
-            })
-        })();
+        let result = control.measure(
+            "archives.extract_file",
+            Some(path),
+            1,
+            |control| -> io::Result<Extracted> {
+                let bytes = match (&mounted[index], &location) {
+                    (Mounted::Pak(p), Location::Pak(_, e)) => p.read(e)?,
+                    (Mounted::IoStore(s), Location::IoStore(_, chunk, _)) => {
+                        s.read_chunk(*chunk)?
+                    }
+                    _ => return Err(invalid("archive entry backend mismatch")),
+                };
+                control.check()?;
+                let destination = destination(&output, Path::new(path))?;
+                crate::engine_ini::storage::atomic_replace(&destination, &bytes, None)?;
+                Ok(Extracted {
+                    path: path.to_owned(),
+                    container: report.containers[index].path.clone(),
+                    size: bytes.len() as u64,
+                    sha256: hex::encode(sha2::Sha256::digest(&bytes)),
+                })
+            },
+        );
         match result {
             Ok(file) => report.files.push(file),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),

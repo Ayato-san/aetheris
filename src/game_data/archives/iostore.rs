@@ -232,6 +232,22 @@ impl IoStore {
     }
 
     pub fn read_chunk(&self, index: usize) -> io::Result<Vec<u8>> {
+        self.read_chunk_inner(index, None, "")
+    }
+    pub(crate) fn read_chunk_with_control(
+        &self,
+        index: usize,
+        control: &mut crate::game_data::reader::Control<'_>,
+        resource: &str,
+    ) -> io::Result<Vec<u8>> {
+        self.read_chunk_inner(index, Some(control), resource)
+    }
+    fn read_chunk_inner(
+        &self,
+        index: usize,
+        mut control: Option<&mut crate::game_data::reader::Control<'_>>,
+        resource: &str,
+    ) -> io::Result<Vec<u8>> {
         let &(offset, length) = self
             .chunks
             .get(index)
@@ -245,7 +261,11 @@ impl IoStore {
         let mut cursor = offset;
         let mut output = Vec::with_capacity(length as usize);
         let mut files = BTreeMap::new();
+        let mut stats = [(std::time::Duration::ZERO, 0u64); 3];
         while cursor < end {
+            if let Some(c) = control.as_ref() {
+                c.check()?;
+            }
             let block_index = (cursor / self.block_size) as usize;
             let &(position, packed, raw, codec) = self
                 .blocks
@@ -260,6 +280,7 @@ impl IoStore {
             }
             // A texture spans many compression blocks. Reopening its .ucas for
             // each block is particularly expensive on Windows and network disks.
+            let started = control.as_ref().map(|_| std::time::Instant::now());
             let file = match files.entry(partition) {
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     entry.insert(File::open(partition_path(&self.path, partition)?)?)
@@ -277,15 +298,29 @@ impl IoStore {
                 length as u64,
                 MAX_ASSET as usize,
             )?;
+            if let Some(started) = started {
+                stats[0].0 += started.elapsed();
+                stats[0].1 += length as u64;
+            }
             if self.encrypted {
+                let started = control.as_ref().map(|_| std::time::Instant::now());
                 decrypt(&mut bytes, self.key.as_ref())?;
+                if let Some(started) = started {
+                    stats[1].0 += started.elapsed();
+                    stats[1].1 += length as u64;
+                }
             }
             bytes.truncate(packed);
             let name = self
                 .codecs
                 .get(codec)
                 .ok_or_else(|| invalid("invalid IoStore codec index"))?;
+            let started = control.as_ref().map(|_| std::time::Instant::now());
             let bytes = decompress(name, &bytes, raw)?;
+            if let Some(started) = started {
+                stats[2].0 += started.elapsed();
+                stats[2].1 += raw as u64;
+            }
             let start = (cursor % self.block_size) as usize;
             let take = (end - cursor).min(
                 (raw.checked_sub(start)
@@ -295,6 +330,20 @@ impl IoStore {
             ) as usize;
             output.extend_from_slice(&bytes[start..start + take]);
             cursor += take as u64;
+        }
+        if let Some(c) = control.as_mut() {
+            for (name, (elapsed, bytes)) in [
+                "texture.io_bytes",
+                "texture.decrypt_bytes",
+                "texture.decompress_bytes",
+            ]
+            .into_iter()
+            .zip(stats)
+            {
+                if bytes != 0 {
+                    c.accumulated(name, resource, bytes, elapsed);
+                }
+            }
         }
         Ok(output)
     }

@@ -55,12 +55,14 @@ CREATE TABLE localization_language (
     id INTEGER PRIMARY KEY CHECK(id=1),
     locale TEXT NOT NULL
 );
+-- Large images belong in rowid leaves, with a compact SMALLINT key index for
+-- foreign-key probes. WITHOUT ROWID makes repeated lookups read BLOB records.
 CREATE TABLE catalogue_icons(
- id SMALLINT PRIMARY KEY CHECK(typeof(id)='integer' AND id BETWEEN 1 AND 32767),reference TEXT NOT NULL UNIQUE,
+ id SMALLINT PRIMARY KEY NOT NULL CHECK(typeof(id)='integer' AND id BETWEEN 1 AND 32767),reference TEXT NOT NULL UNIQUE,
  image BLOB,mime_type TEXT,
  image_state TEXT NOT NULL DEFAULT 'not_researched' CHECK(image_state IN('available','not_found','not_researched','ambiguous')),
  image_sha256 TEXT
-) WITHOUT ROWID;
+);
 
 CREATE TABLE items (
     id INTEGER PRIMARY KEY CHECK(id > 0),
