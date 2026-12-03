@@ -1,5 +1,12 @@
 # Données du jeu : cible d’extraction et inventaire
 
+Le catalogue est extrait localement par Aetheris depuis le client du joueur.
+Aucun catalogue préconstruit ni bundle de données préparé par les mainteneurs
+n’est requis. La future API centrale (#45) partagera les modifications extraites
+par un premier client avec les autres clients compatibles ; elle reste distincte
+du parcours local actuel (#46). Voir [ADR 13](adr/0013-catalogue-local-des-donnees-du-jeu.md).
+
+
 Ce document traduit l’analyse de `base-doc/data/data-description.md` et les décisions prises avec le propriétaire du projet. Il définit les données recherchées, pas la preuve qu’elles existent toutes dans le client. La consultation, la carte interactive et le DPS meter sont hors périmètre ; les données doivent toutefois pouvoir alimenter ces fonctions.
 
 ## Règles communes

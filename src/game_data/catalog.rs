@@ -695,17 +695,3 @@ impl Catalog {
         })
     }
 }
-
-/// Local catalogue wins only for the matching source; otherwise prefer a
-/// supplied matching catalogue, retaining a stale catalogue as a last resort.
-pub fn select<'a>(
-    local: Option<&'a Catalog>,
-    supplied: Option<&'a Catalog>,
-    inventory: Option<&Inventory>,
-) -> Option<&'a Catalog> {
-    local
-        .filter(|c| !c.stale(inventory))
-        .or_else(|| supplied.filter(|c| !c.stale(inventory)))
-        .or(local)
-        .or(supplied)
-}

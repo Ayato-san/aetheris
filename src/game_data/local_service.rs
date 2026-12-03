@@ -1,7 +1,7 @@
 //! A responsive coordinator owns consent/persistence; isolated blocking jobs
 //! perform reads. UI callers exchange commands and small snapshots only.
 use super::*;
-use crate::game_data::{self, reader::Control, resources};
+use crate::game_data::{self, reader::Control};
 use std::{
     collections::VecDeque,
     fs,
@@ -23,9 +23,6 @@ pub enum Command {
     Accept,
     Defer,
     Cancel,
-    Resources,
-    ImportResources(PathBuf),
-    Offline,
     Report,
     Stop,
 }
@@ -113,7 +110,7 @@ impl Service {
     pub fn set_playing(&self, playing: bool) {
         self.0.shared.playing.store(playing, Ordering::Release);
     }
-    /// Only the coordinator is joined. A bounded native/network read can finish
+    /// Only the coordinator is joined. A bounded native read can finish
     /// after shutdown was requested, but its cancelled job can no longer activate.
     pub fn stop_and_join(&self) {
         self.send(Command::Stop);
@@ -139,12 +136,6 @@ enum Task {
         run: String,
     },
     Activate(Catalogue),
-    Resources {
-        installation: Installation,
-        online: bool,
-        force: bool,
-        source: Option<PathBuf>,
-    },
     Report(PathBuf),
     Bootstrap,
 }
@@ -156,9 +147,6 @@ impl Task {
                 installation: i, ..
             }
             | Self::Build {
-                installation: i, ..
-            }
-            | Self::Resources {
                 installation: i, ..
             } => Some(&i.id),
             Self::Activate(c) => Some(&c.installation),
@@ -175,17 +163,12 @@ enum Output {
         stamp: String,
         client: Option<ClientIdentity>,
         local: Option<Catalogue>,
-        supplied: Option<Catalogue>,
         schema: String,
     },
     Profile(PathBuf),
     Manifest(PathBuf),
     Built(std::result::Result<disk::Built, disk::BuildFailure>),
     Activated(Catalogue),
-    Resources {
-        catalogue: Option<Catalogue>,
-        message: String,
-    },
     Report(String),
     Bootstrap(Option<Catalogue>),
 }
@@ -260,28 +243,14 @@ fn snapshot(
         && !prefs.installations.is_empty();
     s.failure = selected.as_ref().and_then(|i| i.failure.clone());
     s.report = selected.as_ref().and_then(|i| i.report.clone());
-    s.network_updates = prefs.network_updates;
     s.message = message.into();
 }
 fn best(i: &Installation) -> Option<Catalogue> {
-    let current = i
-        .catalogue
-        .as_ref()
-        .filter(|c| !c.stale && c.stamp == i.stamp && i.client.as_ref() == Some(&c.client));
-    current
-        .or_else(|| {
-            i.supplied
-                .as_ref()
-                .filter(|c| i.client.as_ref() == Some(&c.client))
-        })
-        .or(i.catalogue.as_ref())
-        .or(i.supplied.as_ref())
-        .cloned()
-        .map(|mut c| {
-            c.stale |= i.client.as_ref() != Some(&c.client)
-                || (c.origin == Origin::Local && c.stamp != i.stamp);
-            c
-        })
+    i.catalogue.clone().map(|mut c| {
+        c.stale |= i.client.as_ref() != Some(&c.client)
+            || (c.origin == Origin::Local && c.stamp != i.stamp);
+        c
+    })
 }
 
 fn invalidate_active(
@@ -328,15 +297,13 @@ fn remember_activation(store: &Path, prefs: &mut Preferences, cache: &Catalogue)
     // Only the published database survives a successful import.
     // Drop per-installation candidates that cleanup will remove.
     for i in prefs.installations.values_mut() {
-        for candidate in [&mut i.catalogue, &mut i.supplied] {
-            if candidate
-                .as_ref()
-                .is_some_and(|c| c.installation == cache.installation && c.sha256 == cache.sha256)
-            {
-                *candidate = Some(cache.clone());
-            } else {
-                *candidate = None;
-            }
+        if i.catalogue
+            .as_ref()
+            .is_some_and(|c| c.installation == cache.installation && c.sha256 == cache.sha256)
+        {
+            i.catalogue = Some(cache.clone());
+        } else {
+            i.catalogue = None;
         }
         i.report = None;
     }
@@ -360,7 +327,6 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
     let mut inspected = BTreeMap::<String, String>::new();
     let mut message = "Recherche des installations…".to_owned();
     let mut last_scan = Instant::now();
-    let mut last_resources = Instant::now();
     snapshot(shared, &prefs, &active, true, &message);
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
@@ -460,42 +426,6 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                         queue.retain(|t| !matches!(t, Task::Build { .. } | Task::Activate(_)));
                         message = "Le catalogue précédent reste accessible.".into();
                     }
-                    Command::Resources | Command::ImportResources(_) => {
-                        if job
-                            .as_ref()
-                            .is_some_and(|j| matches!(j.task, Task::Resources { .. }))
-                        {
-                            shared.cancel();
-                        }
-                        prefs.network_updates = matches!(command, Command::Resources);
-                        if let Some(i) = selected(&prefs) {
-                            let source = if let Command::ImportResources(path) = command {
-                                Some(path)
-                            } else {
-                                None
-                            };
-                            enqueue(
-                                &mut queue,
-                                Task::Resources {
-                                    installation: i,
-                                    online: prefs.network_updates,
-                                    force: true,
-                                    source,
-                                },
-                            );
-                        }
-                    }
-                    Command::Offline => {
-                        if job
-                            .as_ref()
-                            .is_some_and(|j| matches!(j.task, Task::Resources { .. }))
-                        {
-                            shared.cancel();
-                        }
-                        prefs.network_updates = false;
-                        queue.retain(|t| !matches!(t, Task::Resources { online: true, .. }));
-                        message="Mode hors ligne : seules les ressources déjà présentes sont utilisées.".into();
-                    }
                     Command::Report => {
                         if let Some(path) = selected(&prefs).and_then(|i| i.report) {
                             enqueue(&mut queue, Task::Report(path));
@@ -508,15 +438,6 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                 snapshot(shared, &prefs, &active, job.is_some(), &message);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => (),
-        }
-        if job.as_ref().is_some_and(|j| {
-            j.epoch != shared.epoch.load(Ordering::Acquire)
-                && matches!(j.task, Task::Resources { .. })
-        }) {
-            // A cancelled network read may remain blocked until its transport
-            // timeout. It cannot activate; keep local extraction responsive.
-            job = None;
-            *shared.cancel.lock().unwrap() = None;
         }
         if job.as_ref().is_some_and(|j| j.handle.is_finished()) {
             let finished = job.take().unwrap();
@@ -551,7 +472,6 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                                     consent: Consent::Offered,
                                     consent_stamp: None,
                                     catalogue: None,
-                                    supplied: None,
                                     failure: None,
                                     report: None,
                                     waiting_schema: false,
@@ -573,7 +493,7 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                         if let Some(i) = selected(&prefs) {
                             if inspected.get(&i.id) != Some(&i.stamp) {
                                 enqueue(&mut queue, Task::Inspect(i));
-                            } else if i.may_retry(&disk::schema_token(store, &i)) {
+                            } else if i.may_retry(&disk::schema_token(&i)) {
                                 enqueue(
                                     &mut queue,
                                     Task::Build {
@@ -589,7 +509,6 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                         stamp,
                         client,
                         local,
-                        supplied,
                         schema,
                     }) => {
                         if let Some(id) = &prefs.selected
@@ -599,27 +518,10 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                             inspected.insert(i.id.clone(), i.stamp.clone());
                             i.client = client;
                             i.catalogue = local;
-                            i.supplied = supplied;
                             if let Some(cache) = best(i)
                                 && active.as_ref() != Some(&cache)
                             {
                                 enqueue(&mut queue, Task::Activate(cache));
-                            }
-                            if let Some(client) = &i.client
-                                && (prefs.network_updates
-                                    || disk::resource_store(store, client)
-                                        .join("active.json")
-                                        .is_file())
-                            {
-                                enqueue(
-                                    &mut queue,
-                                    Task::Resources {
-                                        installation: i.clone(),
-                                        online: prefs.network_updates,
-                                        force: false,
-                                        source: None,
-                                    },
-                                );
                             }
                             // Resume schema waits or an accepted attempt interrupted by shutdown.
                             // Deferred/cancelled decisions never satisfy either gate.
@@ -679,7 +581,7 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                                     }
                                     i.waiting_schema =
                                         failed.failure.kind == FailureKind::Schema && i.accepted();
-                                    i.attempted_schema = Some(disk::schema_token(store, i));
+                                    i.attempted_schema = Some(disk::schema_token(i));
                                     message = failed.failure.kind.label().into();
                                     i.failure = Some(failed.failure);
                                     i.report = Some(failed.report);
@@ -715,34 +617,6 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                         }
                         if let Err(error) = result {
                             message.push_str(&format!(" · Nettoyage incomplet : {error}"));
-                        }
-                    }
-                    Ok(Output::Resources {
-                        catalogue,
-                        message: m,
-                    }) => {
-                        message = m;
-                        if let Some(id) = &prefs.selected
-                            && let Some(i) = prefs.installations.get_mut(id)
-                        {
-                            if catalogue.is_some() {
-                                i.supplied = catalogue;
-                            }
-                            if let Some(cache) = best(i)
-                                && active.as_ref() != Some(&cache)
-                            {
-                                enqueue(&mut queue, Task::Activate(cache));
-                            }
-                            let schema = disk::schema_token(store, i);
-                            if i.may_retry(&schema) {
-                                enqueue(
-                                    &mut queue,
-                                    Task::Build {
-                                        installation: i.clone(),
-                                        run: disk::random()?,
-                                    },
-                                );
-                            }
                         }
                     }
                     Ok(Output::Report(text)) => {
@@ -792,28 +666,12 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                 );
                 last_scan = Instant::now();
             }
-            if last_resources.elapsed() > Duration::from_secs(15 * 60)
-                && let Some(i) = selected(&prefs)
-            {
-                if prefs.network_updates && i.client.is_some() {
-                    enqueue(
-                        &mut queue,
-                        Task::Resources {
-                            installation: i,
-                            online: true,
-                            force: false,
-                            source: None,
-                        },
-                    );
-                }
-                last_resources = Instant::now();
-            }
             if let Some(mut task) = queue.pop_front() {
                 // Commands may have changed profiles or consent while this task waited.
-                // Discovery and resource inspection always use current preferences.
+                // Discovery and inspection always use current preferences.
                 match &mut task {
                     Task::Discover { prefs: queued, .. } => *queued = prefs.clone(),
-                    Task::Inspect(installation) | Task::Resources { installation, .. } => {
+                    Task::Inspect(installation) => {
                         if let Some(current) = prefs.installations.get(&installation.id) {
                             *installation = current.clone();
                         }
@@ -960,17 +818,6 @@ fn clone_task(t: &Task) -> Task {
             run: run.clone(),
         },
         Task::Activate(c) => Task::Activate(c.clone()),
-        Task::Resources {
-            installation,
-            online,
-            force,
-            source,
-        } => Task::Resources {
-            installation: installation.clone(),
-            online: *online,
-            force: *force,
-            source: source.clone(),
-        },
         Task::Report(p) => Task::Report(p.clone()),
         Task::Bootstrap => Task::Bootstrap,
     }
@@ -1056,16 +903,11 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
                     c.stale = c.source_fingerprint.as_deref() != Some(&full.fingerprint);
                 }
             }
-            let supplied = i
-                .supplied
-                .clone()
-                .filter(|c| disk::cached(store, c, control).is_ok());
             Ok(Output::Inspected {
                 stamp,
                 client,
                 local,
-                supplied,
-                schema: disk::schema_token(store, &i),
+                schema: disk::schema_token(&i),
             })
         }
         Task::Build { installation, run } => Ok(Output::Built(disk::build(
@@ -1078,67 +920,6 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
             disk::mirror(store, &cache, control)?;
             cache.path = super::shared_path(store);
             Ok(Output::Activated(cache))
-        }
-        Task::Resources {
-            installation: i,
-            online,
-            force,
-            source,
-        } => {
-            let client = disk::identity(&i).or(i.client.clone()).ok_or(
-                "Lancez d’abord la lecture du client pour identifier sa distribution. Vous pourrez ensuite rechercher les ressources compatibles.",
-            )?;
-            let key = crate::companion::manifest::public_key()?;
-            let resource_store = disk::resource_store(store, &client);
-            let (bundle, message) = if let Some(source) = source {
-                (
-                    Some(resources::install(&source, &resource_store, &client, &key)?),
-                    "Ressources signées installées.".into(),
-                )
-            } else {
-                let channel = resources::updates::channel(&client.region)?;
-                let report = resources::updates::refresh(
-                    &resource_store,
-                    &client,
-                    &key,
-                    &channel,
-                    !online,
-                    force,
-                    control,
-                )?;
-                let message = report.error.map_or_else(
-                    || "Ressources vérifiées.".into(),
-                    |e| format!("Ressources en ligne indisponibles ; cache conservé : {e}"),
-                );
-                let bundle = if let Some(directory) = report.directory {
-                    Some(resources::Bundle {
-                        manifest: resources::package::manifest(&directory, &key)?,
-                        directory,
-                    })
-                } else {
-                    None
-                };
-                (bundle, message)
-            };
-            let catalogue = bundle.and_then(|b| {
-                b.catalogue(&client).and_then(|path| {
-                    b.manifest
-                        .files
-                        .iter()
-                        .find(|f| b.directory.join(&f.path) == path)
-                        .map(|f| Catalogue {
-                            path,
-                            sha256: f.sha256.clone(),
-                            client: client.clone(),
-                            origin: Origin::Supplied,
-                            stale: false,
-                            installation: i.id.clone(),
-                            stamp: i.stamp.clone(),
-                            source_fingerprint: None,
-                        })
-                })
-            });
-            Ok(Output::Resources { catalogue, message })
         }
         Task::Report(path) => {
             if !path.canonicalize()?.starts_with(store.canonicalize()?) {
@@ -1225,7 +1006,6 @@ mod tests {
             consent: Consent::Accepted,
             consent_stamp: Some(candidate.stamp.clone()),
             catalogue: Some(candidate.clone()),
-            supplied: None,
             failure: None,
             report: Some(store.join("reports/old.json")),
             waiting_schema: false,

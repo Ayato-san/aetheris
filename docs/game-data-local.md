@@ -32,11 +32,10 @@ vérifient les clés par leurs empreintes d’index ; la distribution est vérif
 ensuite avec le sélecteur lu dans le client. Le manifeste Steam seul n’établit
 pas la distribution.
 
-Le mapping et le schéma sont préparés automatiquement sous `game-data/bundled/`
+Le mapping et le schéma sont préparés automatiquement sous `game-data/reader/`
 à partir des ressources intégrées au binaire. Ils ne dépendent pas de fichiers
 présents sur le poste du développeur. Aucun téléchargement n’est nécessaire pour
-le build initial. Les ressources signées compatibles peuvent apporter de nouveaux
-schémas. Les éléments cryptographiques intégrés sont des candidats vérifiés sur
+le build initial. Les nouveaux schémas sont livrés avec les versions du lecteur. Les éléments cryptographiques intégrés sont des candidats vérifiés sur
 les archives sélectionnées ; un client incompatible avec ces éléments reste
 refusé. Chaque lecture reconstruit ses clés de contenu et son contexte AppVersion.
 Aucun schéma d’un autre build n’est utilisé en repli.
@@ -82,9 +81,8 @@ réel, avec les mêmes données et des conditions de charge comparables.
 
 Lorsque le jeu est actif ou son état inconnu, les notifications de progression ajoutent une temporisation. GPUI ne
 reçoit au maximum qu’une notification toutes les 200 ms. L’annulation est
-coopérative entre lectures et phases ; une opération native ou réseau déjà
-bloquée peut finir après la demande. Un téléchargement annulé ne bloque plus
-le coordinateur et son résultat ne peut pas activer de catalogue.
+coopérative entre lectures et phases ; une opération native déjà bloquée peut
+finir après la demande. Un résultat annulé ne peut pas activer de catalogue.
 
 La détection périodique compare les métadonnées des archives et les empreintes
 des entrées de configuration et du manifeste choisi. Une extraction acceptée vérifie également les
@@ -258,7 +256,7 @@ les mêmes positions et références. Le test ignoré
 ouvre la base publiée en lecture seule et rejoue ses lignes source en mémoire.
 Il compare les positions et valeurs source des entrées au catalogue publié ;
 les références résolues sont couvertes séparément par les tests de projection.
-Sur les 741 lignes source et 146 594 entrées du catalogue fourni, ce rejeu
+Sur les 741 lignes source et 146 594 entrées du catalogue de validation, ce rejeu
 optimisé sous Windows passe de 3,467 s à 1,681 s, avec des positions et valeurs
 source identiques. Il utilise une base en mémoire et un petit jeu de cibles de
 référence : ce résultat ne prédit pas directement le gain dans l'import complet
@@ -475,8 +473,8 @@ consultables jusqu’à la prochaine publication réussie. Le répertoire de
 préparation SQLite reste plat pour respecter les limites de chemins Windows.
 
 L’application vérifie le hash, le format SQLite et l’identité d’un catalogue
-réutilisé. Le catalogue local courant est prioritaire sur le catalogue fourni
-compatible, puis sur un ancien catalogue signalé comme périmé. Le dernier
+réutilisé. Le catalogue local courant est utilisé pour le client sélectionné ;
+un ancien catalogue peut rester accessible avec un signalement de péremption. Le dernier
 ensemble valide reste accessible pendant un traitement. Une annulation ou un
 échec ne remplace pas la base publiée. Le remplacement de `data.sqlite` utilise
 une copie temporaire synchronisée puis un remplacement atomique. Les lecteurs de
@@ -493,23 +491,33 @@ affiché pour consulter le reste localement. Les erreurs distinguent notamment
 profil, identité, conteneur, codec, clé, contexte AppVersion, schéma, couverture,
 modification de la source et stockage.
 
-## Ressources et confidentialité
+## Extraction locale et synchronisation future
 
-Le mode initial est hors ligne. L’autorisation de rechercher les ressources est
-une action distincte de l’accord d’extraction. Une importation locale signée est
-également possible. Les mises à jour utilisent les contrats de signature, de
-cache et de repli de [#45](game-data-resources.md). La publication du premier
-canal signé de production reste nécessaire pour valider le téléchargement réel.
-Aucun envoi de fichiers du jeu, catalogue ou rapport n’est implémenté.
+Le parcours actuel fonctionne hors ligne avec le lecteur, les codecs, les schémas
+et le mapping embarqués. Il ne distribue aucun catalogue préconstruit et ne
+propose ni téléchargement ni import de bundles signés. La publication désigne
+ici le remplacement atomique de `data.sqlite` sur le PC du joueur.
 
-Après un échec pour schéma manquant, l’arrivée d’un nouveau jeu de ressources
-relance uniquement une extraction toujours acceptée sur les mêmes entrées. Un
-report ou une annulation désactive cette reprise. Les autres échecs nécessitent
-une nouvelle action explicite. Les schémas locaux sont surveillés lors de la
-détection périodique ; les recherches réseau autorisées sont espacées de quinze
-minutes et respectent aussi les délais de nouvelle tentative de #45.
+Après un échec pour schéma manquant, un nouveau lecteur avec un contrat compatible
+ou une modification du profil local de mainteneur peut relancer une extraction
+encore acceptée sur les mêmes entrées. Un report ou une annulation désactive
+cette reprise. Les autres échecs nécessitent une nouvelle action explicite.
+
+La [future synchronisation centrale de #45](game-data-resources.md) permettra au
+premier client qui détecte un changement d’extraire et de contribuer les données
+au serveur, puis aux autres clients de récupérer ces modifications. Cette API
+n’est pas implémentée. Aucun envoi de fichiers du jeu, de catalogue ou de rapport
+n’est effectué par le parcours actuel.
 
 ## Validation
+
+Après retrait du parcours de bundles le 3 décembre 2026, la suite sans interface
+graphique passe avec 351 tests sous Linux et 361 sous Windows ; Clippy passe
+sur toutes les cibles et fonctionnalités sur les deux plateformes. Les tests
+conservent la couverture des schémas embarqués, de l’extraction locale et du
+dernier catalogue valide. Un cas vérifie que les anciennes préférences de
+distribution sont ignorées tout en préservant la décision du joueur. Les essais
+graphiques de sélection, annulation et redémarrage restent à consigner pour #46.
 
 Les tests ciblés couvrent l’accord et la reprise conditionnelle, l’isolation des
 résultats A → B → A, les chemins de profil, la détection de changements, les
@@ -553,7 +561,7 @@ la dernière phase de contrôle. Cet essai complet Windows reste non validé.
 
 La validation complète de #46 nécessite encore un parcours graphique sur un
 client réel : acceptation, progression pendant le jeu, annulation, publication,
-redémarrage et arrivée d’un schéma compatible. Les tests du coordinateur et la
+redémarrage et prise en compte d’un lecteur ou profil compatible. Les tests du coordinateur et la
 compilation ne remplacent pas cette vérification.
 
 Validation des images du 1er décembre 2026 : le parcours automatique Rust est

@@ -231,57 +231,21 @@ fn copied_installations_and_source_additions_are_detected_without_launcher() {
 }
 
 #[test]
-fn catalogue_selection_prefers_matching_sources_and_marks_stale_names() {
-    let first = Fixture::new();
-    let second = Fixture::new();
-    let local_store = Fixture::new();
-    let supplied_store = Fixture::new();
-    let local_build = build(&first);
-    let mut supplied_build = build(&second);
-    fs::write(second.0.join("test.pak"), b"different client content").unwrap();
-    supplied_build.inventory = game_data::inventory(&second.0).unwrap();
-    publish(
-        &local_build,
-        &first.0,
-        &local_store.0,
-        &AtomicBool::new(false),
-    )
-    .unwrap();
-    publish(
-        &supplied_build,
-        &second.0,
-        &supplied_store.0,
-        &AtomicBool::new(false),
-    )
-    .unwrap();
-    let local = Catalog::active(&local_store.0).unwrap().unwrap();
-    let supplied = Catalog::active(&supplied_store.0).unwrap().unwrap();
-    assert!(std::ptr::eq(
-        select(Some(&local), Some(&supplied), Some(&local_build.inventory)).unwrap(),
-        &local
-    ));
-    assert!(std::ptr::eq(
-        select(
-            Some(&local),
-            Some(&supplied),
-            Some(&supplied_build.inventory)
-        )
-        .unwrap(),
-        &supplied
-    ));
-    let stale = select(Some(&local), None, Some(&supplied_build.inventory)).unwrap();
+fn local_catalogue_marks_names_stale_for_a_different_client() {
+    let source = Fixture::new();
+    let other = Fixture::new();
+    let store = Fixture::new();
+    let build = build(&source);
+    publish(&build, &source.0, &store.0, &AtomicBool::new(false)).unwrap();
+    fs::write(other.0.join("test.pak"), b"different client content").unwrap();
+    let inventory = game_data::inventory(&other.0).unwrap();
+    let catalogue = Catalog::active(&store.0).unwrap().unwrap();
     assert!(
-        stale
-            .name(
-                Family::Skills,
-                "1",
-                "fr-FR",
-                Some(&supplied_build.inventory)
-            )
+        catalogue
+            .name(Family::Skills, "1", "fr-FR", Some(&inventory))
             .unwrap()
             .stale
     );
-    assert!(select(None, None, None).is_none());
 }
 
 #[test]

@@ -27,7 +27,7 @@ pub mod map_resources;
 pub mod map_textures;
 pub mod protection;
 pub mod reader;
-pub mod resources;
+pub mod reader_profile;
 pub mod schema;
 pub mod schema_set;
 pub mod skill_database;

@@ -23,7 +23,6 @@ pub enum Phase {
     Decrypt,
     Decode,
     Normalize,
-    Download,
     Complete,
 }
 #[derive(Clone, Debug, Serialize)]

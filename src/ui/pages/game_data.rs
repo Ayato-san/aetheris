@@ -82,7 +82,6 @@ impl GameDataPage {
             prompt: Some(
                 match kind {
                     1 => "Choisir le manifeste Steam appmanifest_3393110.acf",
-                    2 => "Choisir un dossier de ressources signées",
                     _ => "Choisir le dossier AION2 contenant AION2\\Content\\Paks",
                 }
                 .into(),
@@ -95,7 +94,6 @@ impl GameDataPage {
                 let _ = this.update(cx, |page, _| {
                     page.send(match kind {
                         1 => Command::Manifest(path),
-                        2 => Command::ImportResources(path),
                         _ => Command::Add(path),
                     })
                 });
@@ -145,11 +143,6 @@ impl Render for GameDataPage {
                         self.progress_elapsed_seconds / 60, self.progress_elapsed_seconds % 60
                     )))))
                 .when_some(s.failure.as_ref(),|d,f|d.child(div().text_sm().text_color(rgb(WARNING)).child(format!("{} {}",f.kind.label(),f.detail)))))
-            .child(div().text_sm().text_color(rgb(TEXT_MUTED)).child(if s.network_updates {"Mises à jour des ressources autorisées. Aucun fichier du jeu ni rapport n’est envoyé."}else{"Mode hors ligne. La préparation des ressources est indépendante de l’autorisation d’extraction."}))
-            .when(s.selected.is_some(),|d|d.child(div().flex().flex_wrap().gap_2()
-                .child(Button::new("catalogue-resources","Autoriser et rechercher les ressources").element().on_click(cx.listener(|p,_,_,_|p.send(Command::Resources))))
-                .child(Button::new("catalogue-import","Importer des ressources signées…").element().on_click(cx.listener(|p,_,_,cx|p.choose(2,cx))))
-                .child(Button::new("catalogue-offline","Passer hors ligne").element().on_click(cx.listener(|p,_,_,_|p.send(Command::Offline))))))
             .when_some(s.report.as_ref(),|d,path|d.child(div().flex().flex_col().gap_2()
                 .child(Button::new("catalogue-report","Lire le rapport local").element().on_click(cx.listener(|p,_,_,_|p.send(Command::Report)))))
                 .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child(path.display().to_string())))
@@ -167,7 +160,6 @@ fn phase(p: Phase) -> &'static str {
         Phase::Decrypt => "Lecture protégée",
         Phase::Decode => "Décodage",
         Phase::Normalize => "Construction du catalogue",
-        Phase::Download => "Préparation des ressources",
         Phase::Complete => "Terminé",
     }
 }

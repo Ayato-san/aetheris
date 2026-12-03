@@ -9,6 +9,10 @@ const MAPPING: &[u8] = include_bytes!("../../resources/game-data/steam-26581260.
 const SCHEMA: &[u8] =
     include_bytes!("../../resources/game-data/steam-26581260-global.schemas.json");
 
+pub(super) fn schema_revision() -> String {
+    hex::encode(Sha256::digest(SCHEMA))
+}
+
 pub(super) fn keys(build: &str) -> Result<([u8; 32], [u8; 32])> {
     if build.is_empty() || !build.bytes().all(|b| b.is_ascii_digit()) {
         return Err("La version Steam du client n’est pas identifiée.".into());
@@ -32,7 +36,7 @@ pub(super) fn schemas(
     if hex::encode(Sha256::digest(MAPPING)) != set.mapping_sha256 {
         return Err("Integrated mapping checksum mismatch".into());
     }
-    let path = store.join("bundled").join(&set.mapping_sha256);
+    let path = store.join("reader").join(&set.mapping_sha256);
     std::fs::create_dir_all(&path)?;
     fn ensure(path: &Path, bytes: &[u8]) -> Result<()> {
         if std::fs::metadata(path)
@@ -136,7 +140,6 @@ mod tests {
             consent: Consent::Accepted,
             consent_stamp: None,
             catalogue: None,
-            supplied: None,
             failure: None,
             report: None,
             waiting_schema: false,

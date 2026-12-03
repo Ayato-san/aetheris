@@ -154,13 +154,17 @@ _Avoid_: Absence de race assimilée à All
 Dernier build du client où les informations conservées de l'objet ont été constatées différentes de l'observation précédente ; la première observation ne révèle pas les changements antérieurs.
 _Avoid_: Historique détaillé des modifications, date de création de l'objet
 
-**Catalogue fourni**:
-Catalogue des données du jeu préparé par les mainteneurs et fourni avec Aetheris, utilisable avant la construction d’un catalogue local.
-_Avoid_: Catalogue local
-
 **Catalogue local**:
-Catalogue des données du jeu construit à partir des fichiers du client Aion 2 installé par le joueur.
-_Avoid_: Catalogue fourni
+Catalogue des données du jeu disponible sur le PC du joueur, alimenté par l’extraction de son client Aion 2 et, à terme, par des modifications obtenues auprès du serveur central.
+_Avoid_: Catalogue préconstruit fourni avec Aetheris
+
+**Contribution d’extraction**:
+Données extraites par un client Aetheris pour une version du jeu et transmises au serveur central afin que les autres clients puissent en bénéficier.
+_Avoid_: Envoi des archives du jeu, synchronisation des données personnelles du joueur
+
+**Synchronisation du catalogue**:
+Échange avec le serveur central permettant de partager les modifications des données du jeu entre clients Aetheris pour une version compatible.
+_Avoid_: Distribution d’un bundle de catalogue préparé par les mainteneurs
 
 ## Analyse du combat
 

@@ -3,7 +3,6 @@ use super::*;
 use crate::game_data::{
     self, discovery,
     reader::{Control, Phase},
-    resources,
     schema_set::{Entry, SchemaSet},
     target_export::pipeline,
 };
@@ -103,11 +102,6 @@ pub(super) fn validate_profile(path: &Path) -> Result<PathBuf> {
     Ok(path.canonicalize()?)
 }
 
-pub(super) fn resource_store(store: &Path, client: &ClientIdentity) -> PathBuf {
-    store.join("resources").join(hex::encode(Sha256::digest(
-        serde_json::to_vec(client).unwrap(),
-    )))
-}
 pub(super) fn paks(root: &Path) -> Result<PathBuf> {
     ["Aion2/Content/Paks", "AION2/Content/Paks", "Content/Paks"]
         .iter()
@@ -259,14 +253,10 @@ pub(super) fn discover(prefs: &Preferences) -> Result<Vec<(PathBuf, String)>> {
     Ok(found)
 }
 
-pub(super) fn schema_token(store: &Path, i: &Installation) -> String {
+pub(super) fn schema_token(i: &Installation) -> String {
     let mut sha = Sha256::new();
-    if let Some(client) = identity(i) {
-        let pointer = resource_store(store, &client).join("active.json");
-        if let Ok(bytes) = read(&pointer, 1024) {
-            sha.update(bytes);
-        }
-    }
+    sha.update(game_data::schema_set::reader_revision().as_bytes());
+    sha.update(builtin::schema_revision().as_bytes());
     if let Some(p) = i.profile.as_deref().and_then(|p| profile(p).ok()) {
         for path in [p.schema_set, p.mapping].into_iter().flatten() {
             if let Ok(meta) = fs::metadata(&path) {
@@ -285,29 +275,6 @@ fn schemas(
     let mut candidates = vec![];
     if let (Some(schema), Some(mapping)) = (&profile.schema_set, &profile.mapping) {
         candidates.push((schema.clone(), mapping.clone()));
-    }
-    if let Ok(key) = crate::companion::manifest::public_key()
-        && let Some(bundle) = resources::active(&resource_store(store, client), &key)?
-    {
-        for file in bundle
-            .manifest
-            .files
-            .iter()
-            .filter(|f| f.kind == resources::Kind::SchemaSet)
-        {
-            if let Ok(set) =
-                SchemaSet::parse(&read(&bundle.directory.join(&file.path), 16 * 1024 * 1024)?)
-                && let Some(mapping) =
-                    bundle.manifest.files.iter().find(|m| {
-                        m.kind == resources::Kind::Mapping && m.sha256 == set.mapping_sha256
-                    })
-            {
-                candidates.push((
-                    bundle.directory.join(&file.path),
-                    bundle.directory.join(&mapping.path),
-                ));
-            }
-        }
     }
     for (schema, mapping) in candidates {
         if let Some(set) = read(&schema, 16 * 1024 * 1024)
