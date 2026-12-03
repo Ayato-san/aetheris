@@ -59,8 +59,18 @@ path = "src/bin/release.rs"
 lto = "thin"
 strip = true
 
+[profile.profiling]
+inherits = "release"
+debug = true
+strip = false
+debug-assertions = true
+overflow-checks = true
+
 # GPUI's debug renderer reads HLSL from its build machine's source checkout.
 # Disable that path for both the Windows crate and its shader build script so
 # debug executables embed compiled shaders and can run on another machine.
 [profile.dev.package.gpui_windows]
+debug-assertions = false
+
+[profile.profiling.package.gpui_windows]
 debug-assertions = false

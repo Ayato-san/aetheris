@@ -227,6 +227,9 @@ exclue des builds de production. Depuis WSL, compilez sa version Windows avec :
 ~~~
 
 L’exécutable se trouve alors dans target/windows/debug/aetheris.exe.
+Pour conserver les fonctionnalités debug avec les optimisations release et les
+symboles de débogage, utilisez `./build-windows.sh --profiling`. L’exécutable est
+alors généré dans `target/windows/profiling/aetheris.exe`.
 Le script désactive la compilation incrémentale, dont les verrous ne sont pas
 pris en charge sur les chemins UNC du partage WSL.
 La page démarre en mode fichier. Importez un PCAPNG, ouvrez sa session, puis

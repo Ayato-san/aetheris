@@ -5,13 +5,14 @@ set -euo pipefail
 case "${1:---release}" in
     --debug) build_profile=debug ;;
     --release) build_profile=release ;;
+    --profiling) build_profile=profiling ;;
     *)
-        echo "Usage : $0 [--debug|--release]" >&2
+        echo "Usage : $0 [--debug|--release|--profiling]" >&2
         exit 1
         ;;
 esac
 if (( $# > 1 )); then
-    echo "Usage : $0 [--debug|--release]" >&2
+    echo "Usage : $0 [--debug|--release|--profiling]" >&2
     exit 1
 fi
 
@@ -61,6 +62,8 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command '
     $BuildArgs = @("build", "--locked")
     if ($BuildProfile -eq "release") {
         $BuildArgs += "--release"
+    } elseif ($BuildProfile -eq "profiling") {
+        $BuildArgs += @("--profile", "profiling")
     }
     cargo.exe @BuildArgs
 
