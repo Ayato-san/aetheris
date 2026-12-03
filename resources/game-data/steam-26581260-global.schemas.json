@@ -2,7 +2,7 @@
   "format": 1,
   "id": "aion2-steam-26581260-global-v1",
   "mapping_sha256": "019f06284f923aa5f12660c5debbefcb99f3a424a16b4d62b8d2fdfd4997ea44",
-  "reader_revision": "cb0dbeac61b88558c143b2de88f5ed6f2ceb034c793e31c188da6d10319eafd1",
+  "reader_revision": "3806692ef37554ae9c2ca55e4ef3e36ef9fd131a7ff8ee8fde71ecd86dc1c800",
   "protection": "aion2-kiskemu-versioned-permutation-v1",
   "app_version": "2.0.11",
   "compatible_clients": [

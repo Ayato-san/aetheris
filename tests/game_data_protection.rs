@@ -392,7 +392,13 @@ fn versioned_tables_decode_shuffled_compression_and_short_and_long_streams() {
                     .unwrap(),
                 raw
             );
-            assert!(keys.current_table(&wrong, "Synthetic.dat").is_err());
+            if stream {
+                // This was an invalid field order before 2.0.14; both stream
+                // orders are now observed and validated by the exact length.
+                assert_eq!(keys.current_table(&wrong, "Synthetic.dat").unwrap(), raw);
+            } else {
+                assert!(keys.current_table(&wrong, "Synthetic.dat").is_err());
+            }
             assert!(keys.current_table(&bytes, "Renamed.dat").is_err());
             for end in 0..bytes.len() {
                 assert!(
@@ -486,4 +492,161 @@ fn numeric_context_search_is_cancelled_between_candidates_and_stays_session_loca
         keys.current_table(&table, "Synthetic.dat").unwrap(),
         b"unrelated session"
     );
+}
+
+fn client_2014_fixture(name: &str) -> Vec<u8> {
+    let fixtures: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/game-data-2.0.14.json")).unwrap();
+    hex::decode(fixtures[name].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn client_2014_independent_containers_decode_compression_localization_and_large_atbk_rows() {
+    let keys =
+        KeyRing::from_versioned_manifest(&client_2014_fixture("manifest"), &[0; 32]).unwrap();
+    assert_eq!(keys.app_version(), Some("2.0.14"));
+    assert_eq!(
+        keys.current_table(&client_2014_fixture("compressed_table"), "Synthetic.dat")
+            .unwrap(),
+        b"synthetic compressed table 2.0.14"
+    );
+    let localization = keys
+        .current_localization(
+            &client_2014_fixture("localization"),
+            "L10N/en-US/L10NString.dat",
+        )
+        .unwrap();
+    assert_eq!(
+        aetheris::game_data::assets::localization(&localization)
+            .unwrap()
+            .entries["key"],
+        "value"
+    );
+    let mut expected = 13u32.to_le_bytes().to_vec();
+    expected.extend(0u32.to_le_bytes()); // empty column FString
+    expected.extend(2u32.to_le_bytes()); // row count replaces the ATBK header
+    expected.extend(vec![b'A'; 70_000]); // one row larger than the nominal block
+    expected.extend(b"row-two!");
+    let stream = client_2014_fixture("atbk_stream");
+    assert_eq!(
+        keys.current_table(&stream, "Synthetic.dat").unwrap(),
+        expected
+    );
+    for name in ["compressed_table", "localization", "atbk_stream"] {
+        let bytes = client_2014_fixture(name);
+        for end in 0..bytes.len() {
+            let result = if name == "localization" {
+                keys.current_localization(&bytes[..end], "L10N/en-US/L10NString.dat")
+            } else {
+                keys.current_table(&bytes[..end], "Synthetic.dat")
+            };
+            assert!(result.is_err(), "{name}: {end}");
+        }
+        let mut trailing = bytes;
+        trailing.push(0);
+        assert!(
+            if name == "localization" {
+                keys.current_localization(&trailing, "L10N/en-US/L10NString.dat")
+            } else {
+                keys.current_table(&trailing, "Synthetic.dat")
+            }
+            .is_err()
+        );
+    }
+}
+
+fn reference_stream(raw: &[u8], kind: i32, swapped: bool) -> Vec<u8> {
+    let fields = if swapped {
+        [kind, raw.len() as i32]
+    } else {
+        [raw.len() as i32, kind]
+    };
+    let mut bytes = 13i32.to_le_bytes().to_vec();
+    bytes.extend(current_header(hash64(b"Synthetic"), 2, &fields));
+    let mut nonce = vec![0; 32];
+    nonce.extend(b"nonc");
+    let nonce = hash64(&nonce);
+    let cipher = Aes256::new_from_slice(&[0; 32]).unwrap();
+    for (i, chunk) in raw.chunks(16).enumerate() {
+        let mut counter = nonce.to_le_bytes().to_vec();
+        counter.extend((i as u64).to_le_bytes());
+        let mut block = Block::clone_from_slice(&counter);
+        cipher.encrypt_block(&mut block);
+        bytes.extend(chunk.iter().zip(block).map(|(a, b)| a ^ b));
+    }
+    bytes
+}
+
+#[test]
+fn stream_header_orders_preserve_short_type_three_payloads_and_require_atbk_for_type_four() {
+    let keys = KeyRing::from_current_manifest(&current_manifest("Synthetic"), &[0; 32]).unwrap();
+    for raw in [
+        b"abc".as_slice(),
+        b"abcd",
+        b"ordinary stream with ATBK inside row data",
+    ] {
+        for swapped in [false, true] {
+            assert_eq!(
+                keys.current_table(&reference_stream(raw, 3, swapped), "Synthetic.dat")
+                    .unwrap(),
+                raw
+            );
+            assert!(
+                keys.current_table(&reference_stream(raw, 4, swapped), "Synthetic.dat")
+                    .is_err()
+            );
+            assert!(
+                keys.current_table(&reference_stream(raw, 5, swapped), "Synthetic.dat")
+                    .is_err()
+            );
+        }
+    }
+}
+
+#[test]
+fn atbk_rejects_invalid_counts_offsets_indices_and_blocks_before_publishing_rows() {
+    let keys = KeyRing::from_current_manifest(&current_manifest("Synthetic"), &[0; 32]).unwrap();
+    let source = client_2014_fixture("atbk_payload");
+    let reject = |raw: &[u8]| {
+        let error = keys
+            .current_table(&reference_stream(raw, 4, true), "Synthetic.dat")
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    };
+    for end in 0..source.len() {
+        reject(&source[..end]);
+    }
+    // Container version, row/block counts, FString size and absolute index bounds.
+    for (offset, value) in [(12, 2u32), (16, u32::MAX), (20, 3), (4, i32::MIN as u32)] {
+        let mut invalid = source.clone();
+        invalid[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        reject(&invalid);
+    }
+    for offset in [28, 36, 44] {
+        let mut invalid = source.clone();
+        invalid[offset..offset + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        reject(&invalid);
+    }
+    let index_offset = u64::from_le_bytes(source[28..36].try_into().unwrap()) as usize;
+    let index_raw = u64::from_le_bytes(source[36..44].try_into().unwrap()) as usize;
+    let index = lz4_flex::block::decompress(&source[index_offset..], index_raw).unwrap();
+    for (offset, value) in [(0, 0), (0, 3), (5, 0), (1, 0xff)] {
+        let mut bad_index = index.clone();
+        bad_index[offset] = value;
+        // Force a descriptor varint overflow; the hash itself is opaque.
+        if offset == 1 {
+            bad_index[..5].fill(0xff);
+        }
+        let packed = lz4_flex::block::compress(&bad_index);
+        let mut invalid = source[..index_offset].to_vec();
+        invalid[44..52].copy_from_slice(&(packed.len() as u64).to_le_bytes());
+        invalid.extend(packed);
+        reject(&invalid);
+    }
+    let mut corrupt_block = source.clone();
+    corrupt_block[56] = 0xff;
+    reject(&corrupt_block);
+    let mut trailing = source;
+    trailing.push(0);
+    reject(&trailing);
 }
