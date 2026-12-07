@@ -163,7 +163,6 @@ enum Output {
         stamp: String,
         client: Option<ClientIdentity>,
         local: Option<Catalogue>,
-        schema: String,
     },
     Profile(PathBuf),
     Manifest(PathBuf),
@@ -237,9 +236,13 @@ fn snapshot(
         })
         .collect();
     s.offer = !prefs.dismissed
-        && selected
-            .as_ref()
-            .is_none_or(|i| i.consent == Consent::Offered)
+        && selected.as_ref().is_none_or(|i| {
+            i.consent == Consent::Offered
+                && !i
+                    .catalogue
+                    .as_ref()
+                    .is_some_and(|c| !c.stale && c.stamp == i.stamp)
+        })
         && !prefs.installations.is_empty();
     s.failure = selected.as_ref().and_then(|i| i.failure.clone());
     s.report = selected.as_ref().and_then(|i| i.report.clone());
@@ -349,6 +352,7 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                         | Command::Cancel
                 ) {
                     shared.cancel();
+                    queue.retain(|t| !matches!(t, Task::Build { .. }));
                 }
                 let manifest_selection = matches!(command, Command::Manifest(_));
                 match command {
@@ -397,6 +401,8 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                             );
                         }
                     }
+                    // The only entry point that queues an extraction. Persisted
+                    // consent, discovery and schema changes never start one.
                     Command::Accept => {
                         if let Some(id) = prefs.selected.clone()
                             && let Some(i) = prefs.installations.get_mut(&id)
@@ -490,18 +496,10 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                         if prefs.selected.is_none() && prefs.installations.len() == 1 {
                             prefs.selected = prefs.installations.keys().next().cloned();
                         }
-                        if let Some(i) = selected(&prefs) {
-                            if inspected.get(&i.id) != Some(&i.stamp) {
-                                enqueue(&mut queue, Task::Inspect(i));
-                            } else if i.may_retry(&disk::schema_token(&i)) {
-                                enqueue(
-                                    &mut queue,
-                                    Task::Build {
-                                        installation: i,
-                                        run: disk::random()?,
-                                    },
-                                );
-                            }
+                        if let Some(i) = selected(&prefs)
+                            && inspected.get(&i.id) != Some(&i.stamp)
+                        {
+                            enqueue(&mut queue, Task::Inspect(i));
                         }
                         message=if prefs.installations.is_empty(){"Aucune installation détectée. Vous pouvez sélectionner un dossier copié."}else{"Choisissez le client dont vous souhaitez utiliser les données."}.into();
                     }
@@ -509,12 +507,18 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                         stamp,
                         client,
                         local,
-                        schema,
                     }) => {
                         if let Some(id) = &prefs.selected
                             && let Some(i) = prefs.installations.get_mut(id)
                         {
-                            i.observe(stamp);
+                            if local.as_ref().is_some_and(|c| !c.stale && c.stamp == stamp) {
+                                if i.consent_stamp.as_deref() == Some(&i.stamp) {
+                                    i.consent_stamp = Some(stamp.clone());
+                                }
+                                i.stamp = stamp;
+                            } else {
+                                i.observe(stamp);
+                            }
                             inspected.insert(i.id.clone(), i.stamp.clone());
                             i.client = client;
                             i.catalogue = local;
@@ -522,22 +526,6 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                                 && active.as_ref() != Some(&cache)
                             {
                                 enqueue(&mut queue, Task::Activate(cache));
-                            }
-                            // Resume schema waits or an accepted attempt interrupted by shutdown.
-                            // Deferred/cancelled decisions never satisfy either gate.
-                            if i.may_retry(&schema)
-                                || (i.accepted()
-                                    && !i.waiting_schema
-                                    && i.catalogue.as_ref().is_none_or(|c| c.stamp != i.stamp)
-                                    && i.failure.is_none())
-                            {
-                                enqueue(
-                                    &mut queue,
-                                    Task::Build {
-                                        installation: i.clone(),
-                                        run: disk::random()?,
-                                    },
-                                );
                             }
                         }
                     }
@@ -897,17 +885,14 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
                 .clone()
                 .filter(|c| disk::cached(store, c, control).is_ok());
             if let Some(c) = &mut local {
-                c.stale = c.stamp != stamp || client.as_ref() != Some(&c.client);
-                if !c.stale {
-                    let full = game_data::inventory_with_control(&i.root, control)?;
-                    c.stale = c.source_fingerprint.as_deref() != Some(&full.fingerprint);
-                }
+                // Discovery is metadata-only. Full archive verification also
+                // waits for a new explicit launch, including legacy migrations.
+                c.stale = client.as_ref() != Some(&c.client) || c.stamp != stamp;
             }
             Ok(Output::Inspected {
                 stamp,
                 client,
                 local,
-                schema: disk::schema_token(&i),
             })
         }
         Task::Build { installation, run } => Ok(Output::Built(disk::build(
@@ -1056,6 +1041,197 @@ mod tests {
         disk::copy(&restarted.path, &next, &mut control).unwrap();
         assert_eq!(disk::catalogue_identity(&next).unwrap(), restarted.client);
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn legacy_verification_waits_for_launch_then_reuses_catalogue_after_restart() {
+        let root = std::env::temp_dir().join(format!(
+            "aetheris-steam-restart-{}",
+            disk::random().unwrap()
+        ));
+        let store = root.join("game-data");
+        let client = root.join("steamapps/common/AION2");
+        fs::create_dir_all(client.join("Content/Paks")).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        fs::write(client.join("Content/Paks/test.pak"), b"same archives").unwrap();
+        let manifest = root.join("steamapps/appmanifest_3393110.acf");
+        let acf = r#""AppState" { "appid" "3393110" "installdir" "AION2" "buildid" "26581260" "StateFlags" "4" "LastPlayed" "1" }"#;
+        fs::write(&manifest, acf).unwrap();
+        let full = game_data::inventory(&client).unwrap();
+        let path = disk::catalogue_path(&store, "existing");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA application_id=1095059796; PRAGMA user_version=18; CREATE TABLE client_version(id INTEGER,steam_build TEXT);INSERT INTO client_version VALUES(1,'26581260');CREATE TABLE catalogue_manifest(id INTEGER,build_id INTEGER,region TEXT,region_state TEXT,steam_manifest_sha256 TEXT);INSERT INTO catalogue_manifest VALUES(1,1,'global','verified',NULL);").unwrap();
+        db.execute(
+            "UPDATE catalogue_manifest SET steam_manifest_sha256=?1",
+            [game_data::discovery::steam_manifest(&manifest)
+                .unwrap()
+                .sha256],
+        )
+        .unwrap();
+        drop(db);
+        let cancel = AtomicBool::new(false);
+        let cache = Catalogue {
+            sha256: disk::hash(&path, &mut Control::new(&cancel, &mut |_| {})).unwrap(),
+            path,
+            client: game_data::ClientIdentity {
+                version: "26581260".into(),
+                region: "global".into(),
+            },
+            origin: Origin::Local,
+            stale: false,
+            installation: key(&client),
+            stamp: "legacy".into(),
+            source_fingerprint: Some(full.fingerprint),
+        };
+        let installation = Installation {
+            id: key(&client),
+            root: client,
+            stamp: "legacy".into(),
+            profile: None,
+            manifest: None,
+            client: None,
+            consent: Consent::Accepted,
+            consent_stamp: Some("legacy".into()),
+            catalogue: Some(cache),
+            failure: None,
+            report: None,
+            waiting_schema: false,
+            attempted_schema: None,
+        };
+        let mut prefs = Preferences {
+            selected: Some(installation.id.clone()),
+            ..Preferences::default()
+        };
+        prefs
+            .installations
+            .insert(installation.id.clone(), installation);
+        save(&store, &prefs).unwrap();
+        fs::write(
+            &manifest,
+            acf.replace("LastPlayed\" \"1", "LastPlayed\" \"999"),
+        )
+        .unwrap();
+        let service = Service::start(store.clone()).unwrap();
+        let pending = wait(&service, |s| !s.busy && s.selected.is_some());
+        assert!(pending.failure.is_none());
+        assert!(pending.report.is_none());
+        assert!(!store.join("work").exists());
+        let saved = load(&store).unwrap();
+        let mut events = Vec::new();
+        execute(
+            &store,
+            Task::Inspect(selected(&saved).unwrap()),
+            &mut Control::new(&cancel, &mut |_| {}).with_timing(&mut |event| events.push(event)),
+        )
+        .unwrap();
+        assert!(!events.iter().any(|e| e.block.starts_with("inventory.")));
+        service.send(Command::Accept);
+        let verified = wait(&service, |s| {
+            !s.busy && s.installations.iter().any(|i| i.current)
+        });
+        assert!(verified.failure.is_none());
+        service.stop_and_join();
+        for _ in 0..2 {
+            let service = Service::start(store.clone()).unwrap();
+            let state = wait(&service, |s| {
+                !s.busy && s.installations.iter().any(|i| i.current)
+            });
+            assert!(!state.offer);
+            assert!(state.failure.is_none());
+            assert!(!state.active.unwrap().stale);
+            service.stop_and_join();
+            let saved = load(&store).unwrap();
+            let i = selected(&saved).unwrap();
+            assert!(i.accepted());
+            assert!(
+                i.catalogue
+                    .unwrap()
+                    .source_fingerprint
+                    .unwrap()
+                    .starts_with("content-v1:")
+            );
+        }
+        let saved = load(&store).unwrap();
+        let mut events = Vec::new();
+        let Output::Inspected { local, .. } = execute(
+            &store,
+            Task::Inspect(selected(&saved).unwrap()),
+            &mut Control::new(&cancel, &mut |_| {}).with_timing(&mut |event| events.push(event)),
+        )
+        .unwrap() else {
+            panic!("expected inspection");
+        };
+        assert!(!local.unwrap().stale);
+        assert!(!events.iter().any(|e| e.block.starts_with("inventory.")));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn persisted_acceptance_and_new_schema_never_start_without_a_new_click() {
+        for waiting_schema in [false, true] {
+            let root = std::env::temp_dir().join(format!(
+                "aetheris-manual-launch-{}",
+                disk::random().unwrap()
+            ));
+            let store = root.join("game-data");
+            let client = root.join("steamapps/common/AION2");
+            fs::create_dir_all(client.join("Content/Paks")).unwrap();
+            fs::create_dir_all(&store).unwrap();
+            fs::write(
+                client.join("Content/Paks/test.pak"),
+                b"invalid archive for explicit launch",
+            )
+            .unwrap();
+            fs::write(root.join("steamapps/appmanifest_3393110.acf"),r#""AppState" { "appid" "3393110" "installdir" "AION2" "buildid" "26581260" "StateFlags" "4" }"#).unwrap();
+            let stamp = disk::stamp(&client, None).unwrap();
+            let installation = Installation {
+                id: key(&client),
+                root: client,
+                stamp: stamp.clone(),
+                profile: None,
+                manifest: None,
+                client: Some(game_data::ClientIdentity {
+                    version: "26581260".into(),
+                    region: "global".into(),
+                }),
+                consent: Consent::Accepted,
+                consent_stamp: Some(stamp),
+                catalogue: None,
+                failure: None,
+                report: None,
+                waiting_schema,
+                attempted_schema: Some("old-reader-schema".into()),
+            };
+            let mut prefs = Preferences {
+                selected: Some(installation.id.clone()),
+                ..Preferences::default()
+            };
+            prefs
+                .installations
+                .insert(installation.id.clone(), installation);
+            save(&store, &prefs).unwrap();
+            for _ in 0..2 {
+                let service = Service::start(store.clone()).unwrap();
+                service.set_playing(true);
+                let idle = wait(&service, |s| !s.busy && s.selected.is_some());
+                assert!(idle.failure.is_none());
+                assert!(idle.report.is_none());
+                assert!(!store.join("work").exists());
+                service.send(Command::Discover);
+                wait(&service, |s| !s.busy && s.revision > idle.revision + 1);
+                service.stop_and_join();
+                let saved = selected(&load(&store).unwrap()).unwrap();
+                assert!(saved.failure.is_none());
+                assert!(saved.report.is_none());
+            }
+            // The same pending request now runs only after a new button click.
+            let service = Service::start(store.clone()).unwrap();
+            wait(&service, |s| !s.busy && s.selected.is_some());
+            service.send(Command::Accept);
+            let launched = wait(&service, |s| s.failure.is_some());
+            assert!(launched.report.unwrap().is_file());
+            service.stop_and_join();
+            fs::remove_dir_all(root).unwrap();
+        }
     }
     #[test]
     fn late_results_cannot_activate_after_a_to_b_to_a_or_cancel() {

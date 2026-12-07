@@ -86,6 +86,14 @@
 
 ### Fixes
 
+- Extraction locale : chaque tentative attend le clic sur « Extraire les données ».
+  Aucune reprise automatique au démarrage ou après mise à jour des schémas ;
+  les vérifications complètes des archives attendent également ce clic.
+
+- Catalogue local : un lancement du jeu sans mise à jour ne redemande plus
+  l’extraction lorsque Steam modifie seulement les informations de suivi du
+  manifeste. Le catalogue existant est conservé après vérification du contenu.
+
 - Catalogue local : reconnaissance de `GLOBAL_QA_LIVECOPY` et contrat du build
   Steam `27137957`, avec les chemins exacts de son extraction.
 

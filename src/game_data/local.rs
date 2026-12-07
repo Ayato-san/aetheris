@@ -154,9 +154,6 @@ impl Installation {
             self.waiting_schema = false;
         }
     }
-    fn may_retry(&self, schema: &str) -> bool {
-        self.accepted() && self.waiting_schema && self.attempted_schema.as_deref() != Some(schema)
-    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -336,7 +333,7 @@ mod tests {
         }
     }
     #[test]
-    fn schema_arrival_only_resumes_the_same_accepted_inputs() {
+    fn consent_is_scoped_to_the_same_observed_inputs() {
         for decision in [
             Consent::Offered,
             Consent::Accepted,
@@ -347,10 +344,9 @@ mod tests {
             i.decide(decision);
             i.waiting_schema = true;
             i.attempted_schema = Some("old".into());
-            assert_eq!(i.may_retry("new"), decision == Consent::Accepted);
-            assert!(!i.may_retry("old"));
+            assert_eq!(i.accepted(), decision == Consent::Accepted);
             i.observe("build-b".into());
-            assert!(!i.may_retry("new"));
+            assert!(!i.accepted());
             assert_eq!(i.consent, Consent::Offered);
         }
     }
@@ -362,9 +358,9 @@ mod tests {
         let mut b = installation();
         b.stamp = "build-b".into();
         b.decide(Consent::Deferred);
-        assert!(a.may_retry("new"));
-        assert!(!b.may_retry("new"));
+        assert!(a.accepted());
+        assert!(!b.accepted());
         a.decide(Consent::Cancelled);
-        assert!(!a.may_retry("new"));
+        assert!(!a.accepted());
     }
 }

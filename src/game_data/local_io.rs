@@ -138,7 +138,69 @@ pub(super) fn identity(i: &Installation) -> Option<ClientIdentity> {
     profile
         .and_then(|p| p.client)
         .or_else(|| i.client.clone())
+        .or_else(|| i.catalogue.as_ref().map(|c| c.client.clone()))
         .filter(|c| c.version == steam.build_id)
+}
+
+// Steam rewrites launch/download bookkeeping without changing installed data.
+fn manifest_content(path: &Path) -> Result<String> {
+    let m = discovery::steam_manifest(path)?;
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&(
+        m.app_id,
+        m.install_directory,
+        m.build_id,
+        m.language,
+        m.installed_depots,
+    ))?)))
+}
+
+/// Stable content proof; raw manifest hashes remain available in provenance.
+pub(super) fn content_fingerprint(full: &game_data::Inventory) -> Result<String> {
+    let mut metadata = full.metadata.clone();
+    for m in &mut metadata {
+        if m.kind == "steam_appmanifest" {
+            m.sha256.clear();
+        }
+    }
+    Ok(format!(
+        "content-v1:{}",
+        hex::encode(Sha256::digest(serde_json::to_vec(&(
+            &full.client,
+            &full.archives,
+            &metadata
+        ))?))
+    ))
+}
+
+/// Upgrade old proofs only after matching every archive hash and client identity.
+pub(super) fn same_content(cache: &Catalogue, full: &game_data::Inventory) -> Result<bool> {
+    let Some(previous) = &cache.source_fingerprint else {
+        return Ok(false);
+    };
+    if previous == &content_fingerprint(full)? || previous == &full.fingerprint {
+        return Ok(true);
+    }
+    let db = rusqlite::Connection::open_with_flags(
+        &cache.path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let old_manifest: String = db.query_row(
+        "SELECT steam_manifest_sha256 FROM catalogue_manifest WHERE id=1",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut metadata = full.metadata.clone();
+    for m in &mut metadata {
+        if m.kind == "steam_appmanifest" {
+            m.sha256.clone_from(&old_manifest);
+        }
+    }
+    let legacy = hex::encode(Sha256::digest(serde_json::to_vec(&(
+        &full.client,
+        &full.archives,
+        &metadata,
+    ))?));
+    Ok(previous == &legacy)
 }
 
 /// A cheap change detector, never substituted for the full before/after inventory
@@ -188,13 +250,15 @@ fn stamp_with_manifest(
     if files.is_empty() {
         return Err("No game archives found".into());
     }
-    let metadata = discovery::steam_metadata(root)?;
+    let mut metadata = discovery::steam_metadata(root)?;
+    for m in &mut metadata {
+        if m.kind == "steam_appmanifest" {
+            m.sha256 = manifest_content(&root.join(&m.path))?;
+        }
+    }
     let mut profile_inputs = vec![];
     if let Some(path) = manifest {
-        profile_inputs.push((
-            path.to_path_buf(),
-            hex::encode(Sha256::digest(read(path, 4 * 1024 * 1024)?)),
-        ));
+        profile_inputs.push((path.to_path_buf(), manifest_content(path)?));
     }
     if let Some(path) = profile_path {
         // Only hashes are retained; material values are never serialized.
@@ -205,13 +269,12 @@ fn stamp_with_manifest(
                 .unwrap_or_else(|_| "unavailable".into()),
         ));
         if let Ok(profile) = profile(path) {
-            for path in [
-                profile.archive_key_file,
-                profile.manifest_material_file,
-                profile.steam_manifest,
-            ]
-            .into_iter()
-            .flatten()
+            if let Some(path) = &profile.steam_manifest {
+                profile_inputs.push((path.clone(), manifest_content(path)?));
+            }
+            for path in [profile.archive_key_file, profile.manifest_material_file]
+                .into_iter()
+                .flatten()
             {
                 let digest = match read(&path, 4 * 1024 * 1024) {
                     Ok(bytes) => hex::encode(Sha256::digest(bytes)),
@@ -544,6 +607,27 @@ pub(super) fn build(
         if !before.problems.is_empty() {
             return Err(failure(FailureKind::Container, before.problems.join("; ")));
         }
+        // A legacy or metadata-changed catalogue may only need verification.
+        // This full inventory is reached exclusively after the launch button.
+        if i.profile.is_none()
+            && let Some(previous) = &i.catalogue
+            && (previous.stamp != i.stamp
+                || !previous
+                    .source_fingerprint
+                    .as_deref()
+                    .is_some_and(|p| p.starts_with("content-v1:")))
+            && client.as_ref() == Some(&previous.client)
+            && cached(store, previous, control).is_ok()
+            && same_content(previous, &before).map_err(|e| classify(FailureKind::Storage, e))?
+            && stamp_installation(i).map_err(|e| failure(FailureKind::SourceChanged, e))? == i.stamp
+        {
+            let mut verified = previous.clone();
+            verified.stamp = i.stamp.clone();
+            verified.stale = false;
+            verified.source_fingerprint =
+                Some(content_fingerprint(&before).map_err(|e| classify(FailureKind::Storage, e))?);
+            return Ok(verified);
+        }
         fs::create_dir_all(work.parent().unwrap()).map_err(|e| failure(FailureKind::Storage, e))?;
         let read = game_data::reader::read_client(
             &paks(&i.root).map_err(|e| failure(FailureKind::Container, e))?,
@@ -628,7 +712,9 @@ pub(super) fn build(
             stale: false,
             installation: i.id.clone(),
             stamp: i.stamp.clone(),
-            source_fingerprint: Some(before.fingerprint),
+            source_fingerprint: Some(
+                content_fingerprint(&before).map_err(|e| classify(FailureKind::Storage, e))?,
+            ),
         })
     })();
     let state = if result.is_ok() {
@@ -1085,6 +1171,82 @@ mod tests {
         let first = stamp(&root, None).unwrap();
         fs::write(&pak, b"different").unwrap();
         assert_ne!(first, stamp(&root, None).unwrap());
+    }
+    fn steam_fixture(f: &Fixture) -> (PathBuf, PathBuf) {
+        let root = f.0.join("steamapps/common/AION2");
+        fs::create_dir_all(root.join("Content/Paks")).unwrap();
+        fs::write(root.join("Content/Paks/test.pak"), b"unchanged archives").unwrap();
+        let manifest = f.0.join("steamapps/appmanifest_3393110.acf");
+        write_manifest(&manifest, "123", "456", "english", "1");
+        (root, manifest)
+    }
+    fn write_manifest(path: &Path, build: &str, depot: &str, language: &str, played: &str) {
+        fs::write(
+            path,
+            format!(
+                r#""AppState" {{ "appid" "3393110" "installdir" "AION2"
+            "buildid" "{build}" "StateFlags" "4" "LastPlayed" "{played}"
+            "MountedConfig" {{ "language" "{language}" }}
+            "InstalledDepots" {{ "3393111" {{ "manifest" "{depot}" "size" "18" }} }} }}"#
+            ),
+        )
+        .unwrap();
+    }
+    #[test]
+    fn steam_bookkeeping_does_not_invalidate_automatic_or_selected_manifests() {
+        let f = Fixture::new();
+        let (root, manifest) = steam_fixture(&f);
+        let auto = stamp(&root, None).unwrap();
+        let selected = stamp_with_manifest(&root, None, Some(&manifest)).unwrap();
+        write_manifest(&manifest, "123", "456", "english", "999");
+        assert_eq!(auto, stamp(&root, None).unwrap());
+        assert_eq!(
+            selected,
+            stamp_with_manifest(&root, None, Some(&manifest)).unwrap()
+        );
+        for (build, depot, language) in [
+            ("124", "456", "english"),
+            ("123", "789", "english"),
+            ("123", "456", "french"),
+        ] {
+            write_manifest(&manifest, build, depot, language, "999");
+            assert_ne!(auto, stamp(&root, None).unwrap());
+            assert_ne!(
+                selected,
+                stamp_with_manifest(&root, None, Some(&manifest)).unwrap()
+            );
+        }
+    }
+    #[test]
+    fn legacy_catalogue_proof_survives_launch_but_rejects_changed_archive_bytes() {
+        let f = Fixture::new();
+        let (root, manifest) = steam_fixture(&f);
+        let before = game_data::inventory(&root).unwrap();
+        let mut old = cache(&f.0);
+        old.source_fingerprint = Some(before.fingerprint.clone());
+        let db = rusqlite::Connection::open(&old.path).unwrap();
+        db.execute_batch("ALTER TABLE catalogue_manifest ADD COLUMN steam_manifest_sha256 TEXT;")
+            .unwrap();
+        db.execute(
+            "UPDATE catalogue_manifest SET steam_manifest_sha256=?1",
+            [discovery::steam_manifest(&manifest).unwrap().sha256],
+        )
+        .unwrap();
+        drop(db);
+        write_manifest(&manifest, "123", "456", "english", "999");
+        let after = game_data::inventory(&root).unwrap();
+        assert_ne!(before.fingerprint, after.fingerprint);
+        assert_eq!(
+            content_fingerprint(&before).unwrap(),
+            content_fingerprint(&after).unwrap()
+        );
+        assert!(same_content(&old, &after).unwrap());
+        old.source_fingerprint = Some(content_fingerprint(&before).unwrap());
+        assert!(same_content(&old, &after).unwrap());
+        fs::write(root.join("Content/Paks/test.pak"), b"different archives").unwrap();
+        assert!(!same_content(&old, &game_data::inventory(&root).unwrap()).unwrap());
+        old.source_fingerprint = Some(before.fingerprint);
+        assert!(!same_content(&old, &game_data::inventory(&root).unwrap()).unwrap());
     }
     #[test]
     fn full_inventory_checks_cancellation_between_files() {

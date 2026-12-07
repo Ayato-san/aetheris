@@ -10,7 +10,10 @@ l’extraction. Le joueur peut choisir une autre installation, ajouter un dossie
 copié, reporter ou accepter. L’accord est enregistré avant le lancement et porte
 sur les entrées observées de cette installation. Une modification de ces entrées
 rend une nouvelle proposition nécessaire. Le report et l’annulation persistent
-après redémarrage.
+après redémarrage. Chaque extraction exige un nouveau clic sur
+**Extraire les données** : un ancien accord, un redémarrage ou un nouveau
+schéma ne la lance pas. Les inventaires complets des archives et les migrations
+de leurs empreintes attendent également ce clic.
 
 ## Choisir les fichiers du jeu
 
@@ -498,10 +501,11 @@ et le mapping embarqués. Il ne distribue aucun catalogue préconstruit et ne
 propose ni téléchargement ni import de bundles signés. La publication désigne
 ici le remplacement atomique de `data.sqlite` sur le PC du joueur.
 
-Après un échec pour schéma manquant, un nouveau lecteur avec un contrat compatible
-ou une modification du profil local de mainteneur peut relancer une extraction
-encore acceptée sur les mêmes entrées. Un report ou une annulation désactive
-cette reprise. Les autres échecs nécessitent une nouvelle action explicite.
+Après un échec pour schéma manquant, un nouveau lecteur compatible ou un profil
+modifié rend une nouvelle tentative possible, sans la lancer. Le joueur doit
+cliquer à nouveau sur **Extraire les données**, comme après une fermeture ou
+une interruption. Cette règle remplace l’ancienne reprise automatique d’une
+tentative acceptée, à la demande du propriétaire le 7 décembre 2026.
 
 La [future synchronisation centrale de #45](game-data-resources.md) permettra au
 premier client qui détecte un changement d’extraire et de contribuer les données
@@ -519,7 +523,7 @@ dernier catalogue valide. Un cas vérifie que les anciennes préférences de
 distribution sont ignorées tout en préservant la décision du joueur. Les essais
 graphiques de sélection, annulation et redémarrage restent à consigner pour #46.
 
-Les tests ciblés couvrent l’accord et la reprise conditionnelle, l’isolation des
+Les tests ciblés couvrent l’accord explicite et l’absence de reprise automatique, l’isolation des
 résultats A → B → A, les chemins de profil, la détection de changements, les
 contrôles de cache, la conservation de la base lors d’une publication annulée ou
 corrompue et un cycle réel du coordinateur avec rapport puis annulation persistée
@@ -578,3 +582,71 @@ référence, pixels et placements compris. Les 295 tests
 de bibliothèque passent sous Linux, et les 130 tests du domaine `game_data`
 passent sous Windows. Les références à des assets absents des archives et les
 matériaux qui ne sont pas des images restent explicitement signalés.
+
+
+### Réutilisation du catalogue après un lancement Steam — 7 décembre 2026
+
+Le fichier `appmanifest_3393110.acf` contient aussi des champs de suivi modifiés
+sans mise à jour du jeu, notamment `LastPlayed`. L’ancienne empreinte portait
+sur tous ses octets et pouvait reproposer une extraction pour le même build.
+La détection rapide utilise désormais AppID, dossier installé, build installé,
+langue montée et dépôts installés. Les champs de suivi et le build cible d’un
+téléchargement ne sont pas assimilés au contenu déjà installé. Les chemins,
+tailles et dates des archives continuent d’être surveillés.
+
+Un catalogue valide muni de la nouvelle preuve de contenu est réutilisé sans
+refaire l’inventaire SHA-256 complet des archives à chaque démarrage. Si
+l’empreinte rapide change, une vérification des octets demandée par le joueur
+permet de reconnaître les mêmes archives et de conserver le catalogue.
+Les profils avancés modifiés restent invalidants. Les inventaires complets
+avant/après une extraction acceptée restent obligatoires.
+
+Pour un catalogue existant, une vérification complète après clic sur
+**Extraire les données** migre les anciennes empreintes : elle réutilise le hash du manifeste conservé en base et compare
+l’inventaire de toutes les archives, avec l’identité du client vérifiée. Elle
+ne reconstruit pas les données métier. La provenance brute du manifeste reste
+conservée. Une base altérée, un build différent ou des octets d’archives
+différents ne sont pas acceptés sur le seul numéro de version.
+
+Les régressions couvrent le lancement sans changement de contenu, les
+manifestes détectés ou choisis manuellement, les changements de build/dépôt/langue,
+la migration d’un ancien catalogue après clic et deux redémarrages sans
+nouvelle offre d’extraction. Le maintien après une modification réelle des archives reste testé.
+
+
+Validation du correctif : suite complète de 368 tests réussis, 23 ignorés ;
+24 tests du cycle local réussis après les ajustements finaux, dont le redémarrage
+avec un ancien catalogue et une identité client effacée par l’ancienne
+invalidation. Clippy sans avertissement. Le test vérifie aussi qu’une inspection
+suivante n’effectue plus d’inventaire complet des archives.
+
+Le build Windows debug du correctif a réussi et a été déplacé vers
+`~/projects/aetheris/target/windows/debug` avec la commande prescrite.
+Le nouveau parcours reste à retester sur le PC de jeu.
+
+
+### Extraction à lancement explicite — 7 décembre 2026
+
+Seule la commande du bouton **Extraire les données** met une extraction en file.
+L’inspection automatique vérifie les métadonnées et le catalogue existant ;
+elle ne lit pas toutes les archives pour calculer leurs empreintes. Un changement
+de sélection, de manifeste ou de profil et un report/une annulation retirent
+les extractions encore en attente. L’accord enregistré ne vaut pas une demande
+de reprise au démarrage ni à l’arrivée d’un schéma compatible.
+
+Un test du coordinateur démarre et redémarre avec une tentative précédemment
+acceptée, avec et sans attente de schéma, en simulant un jeu actif. Une
+redétection ne lance rien ; le nouveau clic déclenche effectivement la tentative.
+Un second test vérifie que la migration d’un ancien catalogue attend aussi
+ce clic et réutilise la base, sans redécoder les fichiers identiques.
+
+
+Validation du lancement explicite : 369 tests réussis et 23 ignorés pour la
+suite complète ; les 25 tests du cycle local repassent après les derniers
+ajustements. Clippy passe sans avertissement. Une nouvelle extraction manuelle
+reste possible pour un catalogue déjà courant ; la réutilisation après
+vérification concerne les anciennes empreintes ou les métadonnées modifiées.
+
+Le build Windows debug du lancement explicite a réussi et a remplacé
+`~/projects/aetheris/target/windows/debug` avec la commande prescrite.
+La validation sur le PC de jeu reste à effectuer.
