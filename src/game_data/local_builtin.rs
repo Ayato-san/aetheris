@@ -8,9 +8,19 @@ const MATERIAL: &[u8; 64] = include_bytes!("../../resources/game-data/steam-2658
 const MAPPING: &[u8] = include_bytes!("../../resources/game-data/steam-26581260.usmap");
 const SCHEMA: &[u8] =
     include_bytes!("../../resources/game-data/steam-26581260-global.schemas.json");
+const MAPPING_27056241: &[u8] = include_bytes!("../../resources/game-data/steam-27056241.usmap");
+const SCHEMA_27056241: &[u8] =
+    include_bytes!("../../resources/game-data/steam-27056241-global.schemas.json");
+
+const SCHEMA_27137957: &[u8] =
+    include_bytes!("../../resources/game-data/steam-27137957-global.schemas.json");
 
 pub(super) fn schema_revision() -> String {
-    hex::encode(Sha256::digest(SCHEMA))
+    let mut hash = Sha256::new();
+    hash.update(SCHEMA);
+    hash.update(SCHEMA_27056241);
+    hash.update(SCHEMA_27137957);
+    hex::encode(hash.finalize())
 }
 
 pub(super) fn keys(build: &str) -> Result<([u8; 32], [u8; 32])> {
@@ -26,17 +36,21 @@ pub(super) fn schemas(
     store: &Path,
     client: &ClientIdentity,
 ) -> Result<Option<(PathBuf, PathBuf, SchemaSet)>> {
-    if client.version != BUILD {
-        return Ok(None);
-    }
-    let set = SchemaSet::parse(SCHEMA)?;
+    let (schema_bytes, mapping_bytes) = match client.version.as_str() {
+        BUILD => (SCHEMA, MAPPING),
+        "27056241" => (SCHEMA_27056241, MAPPING_27056241),
+        "27137957" => (SCHEMA_27137957, MAPPING_27056241),
+        _ => return Ok(None),
+    };
+    let set = SchemaSet::parse(schema_bytes)?;
     if set.require_client(client).is_err() {
         return Ok(None);
     }
-    if hex::encode(Sha256::digest(MAPPING)) != set.mapping_sha256 {
+    if hex::encode(Sha256::digest(mapping_bytes)) != set.mapping_sha256 {
         return Err("Integrated mapping checksum mismatch".into());
     }
-    let path = store.join("reader").join(&set.mapping_sha256);
+    // Builds can share a mapping while declaring different paths and identities.
+    let path = store.join("reader").join(&set.mapping_sha256).join(&set.id);
     std::fs::create_dir_all(&path)?;
     fn ensure(path: &Path, bytes: &[u8]) -> Result<()> {
         if std::fs::metadata(path)
@@ -50,8 +64,8 @@ pub(super) fn schemas(
     }
     let schema = path.join("schemas.json");
     let mapping = path.join("mapping.usmap");
-    ensure(&schema, SCHEMA)?;
-    ensure(&mapping, MAPPING)?;
+    ensure(&schema, schema_bytes)?;
+    ensure(&mapping, mapping_bytes)?;
     Ok(Some((schema, mapping, set)))
 }
 
@@ -80,6 +94,86 @@ mod tests {
                 &ClientIdentity {
                     version: "other".into(),
                     region: "global".into()
+                }
+            )
+            .unwrap()
+            .is_none()
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn new_build_selects_its_own_mapping_without_expanding_the_old_contract() {
+        let root = std::env::temp_dir().join(format!(
+            "aetheris-current-bootstrap-{}",
+            disk::random().unwrap()
+        ));
+        let client = ClientIdentity {
+            version: "27056241".into(),
+            region: "global".into(),
+        };
+        let (_, mapping, set) = schemas(&root, &client).unwrap().unwrap();
+        assert_eq!(std::fs::read(mapping).unwrap(), MAPPING_27056241);
+        assert_eq!(set.app_version.as_deref(), Some("2.0.14"));
+        assert!(
+            set.require_client(&ClientIdentity {
+                version: BUILD.into(),
+                ..client.clone()
+            })
+            .is_err()
+        );
+        assert!(
+            schemas(
+                &root,
+                &ClientIdentity {
+                    region: "other".into(),
+                    ..client
+                }
+            )
+            .unwrap()
+            .is_none()
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn livecopy_build_uses_the_verified_global_contract() {
+        let root =
+            std::env::temp_dir().join(format!("aetheris-livecopy-{}", disk::random().unwrap()));
+        let client = ClientIdentity {
+            version: "27137957".into(),
+            region: "global".into(),
+        };
+        let (schema, mapping, set) = schemas(&root, &client).unwrap().unwrap();
+        assert_eq!(std::fs::read(mapping).unwrap(), MAPPING_27056241);
+        assert!(set.require_client(&client).is_ok());
+        let before = std::fs::read(&schema).unwrap();
+        let (previous_schema, _, _) = schemas(
+            &root,
+            &ClientIdentity {
+                version: "27056241".into(),
+                ..client.clone()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_ne!(schema, previous_schema);
+        assert_eq!(std::fs::read(&schema).unwrap(), before);
+        assert!(
+            schemas(
+                &root,
+                &ClientIdentity {
+                    version: "27137958".into(),
+                    ..client.clone()
+                }
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(
+            schemas(
+                &root,
+                &ClientIdentity {
+                    region: "other".into(),
+                    ..client
                 }
             )
             .unwrap()

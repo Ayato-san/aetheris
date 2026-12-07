@@ -102,9 +102,249 @@ AETHERIS_TEST_CATALOGUE=/chemin/data.sqlite cargo test --locked --lib --no-defau
 
 ## Validation restante
 
-Cette intégration ne valide pas le parcours réel 2.0.14 / Steam `27056241`.
-La recette des issues 41 et 42 est différée par le propriétaire du projet.
-L’issue 47 reste ouverte pour cette recette, la comparaison indépendante du
-nouveau client, le parcours graphique et la vérification des familles et des
-relations réellement prises en charge. La résolution des événements d’application
-d’états attend un décodage réseau et une correspondance indépendamment établis.
+### Exécution sur le poste client réel reçue le 4 décembre 2026
+
+Le propriétaire du projet confirme que les traces proviennent du PC client et
+des fichiers réels du jeu à jour. Elles sont conservées hors Git dans le
+worktree principal, sous `base-doc/` :
+
+| Pièce | SHA-256 |
+| --- | --- |
+| `appmanifest_3393110.acf` | `42e6dbcd07f37441a3e4aea8c08461691ed7fdf6e4c2c7d6755485a73fd02ea7` |
+| `extraction-1feb90112765074b1b42518c332ce638.jsonl` | `a96e24de20dd69d7093e4351c2babc698c963cb8f4d218377af833b6e82a1898` |
+| `extraction-1feb90112765074b1b42518c332ce638.summary.json` | `1b031f943d33f23d3fcc6d267a85466966708b43a32bb25d1d49e7a241ec60b1` |
+| `1feb90112765074b1b42518c332ce638.json` (diagnostic reçu le 5 décembre) | `0037830d6b639bdc1acf56f1b02557718aaa89b89753cead11b35b1eb0f36a69` |
+
+Le manifeste identifie AION 2, AppID `3393110`, build installé et cible
+`27056241`, dépôt `3393111`, manifeste de dépôt `2270553711711592400`.
+La langue Steam `english` n'établit pas à elle seule la distribution du client.
+Le diagnostic détaillé confirme séparément l'identité reconnue
+`27056241/global`.
+
+L'exécution du **3 décembre 2026, 17:29:35 → 18:08:37 UTC**, se termine avec
+`status: failed`. Les traces établissent :
+
+- inventaire de **886 fichiers**, **87 571 471 580 octets**, sans échec déclaré ;
+- **553 montages** et **2 399 extractions**, sans échec déclaré ;
+- **2 396 traitements de déchiffrement réussis**, dont **363 tables principales**,
+  **7 tables de démarrage** et **24 localisations** ;
+- un seul traitement de fichier en échec :
+  `AION2/Content/Data/Map/Start/NavSignature.dat` ;
+- aucune étape de décodage des schémas, de normalisation, d'images ou de
+  publication du catalogue enregistrée dans ce journal.
+
+Le temps total est d'environ **39 min 02 s**, dont **37 min 52 s** pour
+l'inventaire initial. Les temps cumulés des workers ne sont pas additionnés
+pour reconstituer ce temps écoulé.
+
+Le lecteur actuel n'a pas de branche pour `NavSignature.dat` : sous `Data/Map`,
+il prend explicitement en charge `MapData.dat`. Cela fournit une piste de
+diagnostic, sans établir le contenu de `NavSignature.dat` ni l'erreur finale du
+worker. Ces traces de chronométrage n'enregistrent pas le texte de l'exception.
+Les enveloppes `assets.decrypt` et `local.build` peuvent indiquer
+`success: true` alors que le résultat métier contient un échec ; le statut final
+`failed` reste le résultat du traitement.
+
+Le diagnostic détaillé reçu le 5 décembre identifie la **cause finale** :
+`failure.kind = "schema"`, avec le message
+`No declared schema/mapping pair for selected client`.
+Le traitement a reconnu la distribution, puis échoué lors de la sélection du
+contrat et du mapping, avant les images et la construction du catalogue.
+L'échec de `NavSignature.dat` est distinct : il ne constitue pas l'erreur finale
+renvoyée par le worker dans ce rapport.
+
+Le code intégré ne déclare actuellement qu'un couple schéma/mapping pour
+`26581260/global`. Le nouveau build exige un contrat explicitement validé avec
+les fichiers décodés de cette extraction et le mapping approprié, puis son
+intégration aux ressources du lecteur. Modifier uniquement le numéro du build
+dans l'ancien contrat ne prouverait pas sa compatibilité.
+Le dossier de travail et les fichiers décodés ont ensuite été reçus le
+5 décembre ; leur contrôle est détaillé ci-dessous.
+
+Cette exécution confirme un essai réel du nouveau build, mais ne valide pas
+encore l'import du catalogue, les relations, sa réouverture ou l'intégration au
+combat sur ce build.
+
+### Contrôle des fichiers décodés reçus le 5 décembre 2026
+
+Le dossier `base-doc/1feb90112765074b1b42518c332ce638` contient les fichiers de
+travail. `reader.json` confirme `app_version: "2.0.14"`, l'état `partial` et
+l'erreur exacte `NavSignature.dat: unsupported protected asset family`.
+Son SHA-256 est
+`245c6d5572ecf63a3e22d5bfe034a32be0ec2a6db635a447206fd87d088a1f9b` ; celui de
+`decoded/decryption.json` est
+`0fce6d03286585b77b894f66c0c9af5b3cf3b0f07ac0326b7a7805b77b277190`.
+
+Les **2 396 payloads** déclarés sont présents, avec les tailles et SHA-256
+attendus, pour **1 064 195 851 octets**. Quinze chemins ont une différence de
+casse du répertoire `Aion2`/`AION2` lors du transfert depuis Windows ; ils ont
+été résolus par leur chemin insensible à la casse, sans modifier les sources.
+La révision du lecteur inscrite dans le rapport correspond à celle du contrat
+embarqué.
+
+Les **353 tables** du contrat `26581260/global` ont été confrontées
+individuellement au mapping embarqué, SHA-256
+`019f06284f923aa5f12660c5debbefcb99f3a424a16b4d62b8d2fdfd4997ea44`.
+**351 tables**, soit **967 058 lignes**, se décodent intégralement avec les
+mêmes versions internes et empreintes de colonnes que dans l'ancien contrat.
+Les **24 localisations** sont également analysables et conservent leurs
+namespaces et versions de contrat. Il s'agit de contrôles exploratoires :
+aucune identité n'a été ajoutée à `compatible_clients`.
+
+| Table | Résultat avec le mapping embarqué |
+| --- | --- |
+| `BMShopGoods` | 36 colonnes au lieu de 35 ; les 35 précédentes sont conservées et la colonne supplémentaire porte l'empreinte `1367335137`. Refus : `schema leaf count does not match column hashes`. |
+| `InputEvent` | Toujours 15 colonnes, mais les 9 dernières empreintes changent. Refus : `row 0, offset 439: invalid boolean`. Le décodage avec l'ancien mapping ne peut pas être utilisé. |
+
+Les payloads concernés sont identifiés par leurs SHA-256 :
+
+- `BMShopGoods.bin` : `55663c1ffa558f51a91292411e5225f86979a67733b278112b02d502d62afef9` ;
+- `InputEvent.bin` : `13dfb569f9d358c2ef6bb72a87bb008c1f3436fcd235b5d9376dc1e47a02c6ef`.
+
+Un second mapping disponible localement, issu de
+`Aion2_Client_Decoding/dependencies/AION2-5.3.2.0.usmap`, SHA-256
+`12513ea504185d279c4fa1d585ad684476ff1ecac36b4a2fcb524afb1d48d45c`, a également
+été essayé sur ces deux tables : il échoue sur leur nombre de feuilles.
+
+Quelques projections sources importantes ont pu être entièrement lues :
+
+| Table | Lignes | Colonnes |
+| --- | ---: | ---: |
+| `Item` | 9 548 | 125 |
+| `Skill` | 16 284 | 105 |
+| `SkillAbnormal` | 6 711 | 33 |
+| `NpcData` | 13 560 | 81 |
+
+Les rapports exploratoires restent dans `/tmp/aetheris-27056241-probes/`,
+notamment `summary.json`. Les fichiers complets du jeu et les lignes extraites
+ne sont pas ajoutés à Git.
+
+Ce premier contrôle a motivé l'adaptation décrite ci-dessous. `NavSignature.dat`
+reste un sujet distinct de couverture du lecteur ; aucune validation complète
+de la 47 n'est déclarée.
+
+### Adaptation du contrat 27056241/global
+
+La recherche dans les références publiques et les mappings disponibles n'a
+pas fourni de dump plus récent. La mise à jour est donc limitée aux changements
+de sérialisation vérifiés directement dans les payloads réels, sans inventer
+de nom de propriété ou de signification métier :
+
+- `BMShopGoods` : les 35 anciennes colonnes sont inchangées. Chaque ligne
+  comporte ensuite exactement un octet, nul dans les 337 lignes reçues.
+  Il est conservé comme entier non signé sous `Uninterpreted_1367335137`.
+  Ce constat ne prouve pas qu'il s'agit d'un booléen ou d'une permission.
+- `InputEvent` : les 6 premières colonnes sont inchangées. Les 9 suivantes
+  contiennent des chaînes d'enum `EAionInputContextState::Allow/Deny`, sur
+  l'intégralité des 178 lignes. Elles sont nommées `Uninterpreted_<hash>`
+  d'après les nouvelles empreintes, sans reprendre les anciens noms de booléens.
+
+Deux lectures distinctes ont consommé intégralement ces tables : une lecture
+indépendante des primitives, puis le décodeur Rust avec le mapping adapté.
+Les nombres de lignes et l'absence d'octets restants sont vérifiés.
+
+Le mapping adapté, `resources/game-data/steam-27056241.usmap`, porte le SHA-256
+`2434f447839e2ca6a577ba8ee925ac4fedfbe32705e29e8c726af71f403f6864`.
+Le script `tools/game-data/prepare_27056241_mapping.py` le reproduit à l'identique
+depuis le mapping original, dont l'empreinte est exigée. Les autres structures
+et leurs propriétés restent inchangées. La nouvelle définition d'enum décrit
+son nom textuel ; aucun code numérique d'état n'est déduit des chaînes.
+
+Le contrat `resources/game-data/steam-27056241-global.schemas.json` déclare
+**353 tables et 24 localisations**, le contexte **2.0.14**, la révision exacte
+du lecteur et le nouveau mapping. Son brouillon a été créé par le décodeur sur
+les **377 entrées réelles**. Le lecteur local choisit le couple par build et
+distribution ; le contrat `26581260/global` n'a pas été élargi.
+
+Les tests synthétiques vérifient les états Allow/Deny, le refus de leur lecture
+comme booléens, la conservation de l'octet de boutique y compris à 255, les
+troncatures, les octets supplémentaires et le refus d'un client incompatible.
+Les tests d'amorçage vérifient la sélection du nouveau mapping, la distribution
+et l'isolation du contrat historique.
+
+La construction du catalogue sur les fichiers réels s'est ensuite terminée
+avec un code de sortie nul, jusqu'à `catalogue ready`, dans
+`/tmp/aetheris-27056241-validation/data.sqlite` (**721 358 848 octets**).
+Le manifeste SQLite indique `27056241/global`, distribution vérifiée,
+`fr-FR` et l'empreinte du mapping adapté. Le constructeur a exécuté ses contrôles
+d'intégrité et revérifié **2 217 entrées de provenance** avant publication dans
+ce dossier temporaire. Une réouverture en lecture seule et un second contrôle
+des clés étrangères ne signalent aucune violation.
+
+| Famille | Définitions projetées |
+| --- | ---: |
+| Objets | 9 548 |
+| Compétences | 16 284 |
+| États | 6 711 |
+| PNJ/créatures | 13 560 |
+| Recettes | 1 508 |
+| Quêtes | 1 429 |
+| Succès | 6 476 |
+| Familiers | 216 |
+| Ailes | 92 |
+
+La base conserve **2 207 sources** : **205 tables** dont le contrat est vérifié
+et **2 002 ressources de cartes** relevant du lecteur séparé. Les autres tables
+du contrat ont été contrôlées par le brouillon, mais ne sont pas toutes utilisées
+par les projections métier actuelles.
+
+Ce résultat ne signifie pas une couverture complète : les diagnostics conservent
+deux échecs de sources déjà hors contrat (`FieldEventPlatformerDilemma` et
+`GlobalSetting`), des relations non résolues et des interprétations partielles.
+Le test n'a pas fourni d'images : textures et sprites ne sont pas validés par cet
+export. Il s'agit d'une base initiale, sans comparaison avec le catalogue du
+build précédent. Le catalogue actif de l'utilisateur n'a pas été modifié.
+
+Validation de code associée : **364 tests réussis**, **23 ignorés**, Clippy
+sans avertissement et reproduction du mapping adaptée à l'octet près. Le build
+Windows debug a réussi et a été déplacé dans le dossier du worktree principal
+avec la commande demandée par le propriétaire du projet.
+
+Le décodage du nouveau contrat et la construction du catalogue ont ainsi été
+rejoués sur l'extraction réelle 2.0.14 / Steam `27056241`. L'issue 47 reste ouverte
+pour les compléments de recette : couverture de `NavSignature.dat`, comparaison
+indépendante des valeurs métier, parcours graphique et images, comparaison avec
+le catalogue précédent et usage du combat sur ce build. La résolution des
+événements d'application d'états attend toujours un décodage réseau et une
+correspondance indépendamment établis.
+
+
+## Extraction du build 27137957 (5 décembre)
+
+Le run réel `ccb27164646c2feb852b500866c17e2d` échouait avant la sélection
+du contrat : `identity`, « Distribution du client non reconnue. ».
+Le `DefaultBuildConfig.ini` extrait de `pakchunk0-Windows.pak` indique
+`GLOBAL_QA_LIVECOPY`. Le manifeste Steam fourni indique `27137957`, toujours
+avec AppVersion `2.0.14`. Ce sélecteur précis est désormais reconnu comme
+`global`, sans accepter les autres sélecteurs QA par préfixe.
+
+La comparaison des rapports de déchiffrement montre 2 394 fichiers communs,
+tous identiques par SHA-256 déchiffré, 27 fichiers de cartes supplémentaires
+et deux fichiers retirés. Les 377 entrées du contrat précédent ont été relues
+avec le mapping adapté : le brouillon produit les mêmes layouts et métadonnées.
+Un contrat distinct `steam-27137957-global.schemas.json` déclare uniquement
+`27137957/global` et conserve la casse exacte des chemins du nouveau rapport
+(369 chemins diffèrent en casse du contrat 27056241). Cela évite le rejet
+« declared payload missing from decryption report » après l’identification.
+Le contrat précédent reste inchangé et réservé à son build.
+
+
+Validation terminée avec le test réel
+`real_prepared_client_normalizes_with_automatic_inputs` : sélection automatique
+de la distribution, du contrat et du mapping, puis export complet avec le
+manifeste Steam fourni. La base temporaire
+`/tmp/aetheris-27137957-validation/catalogues/381f8276437a14ea15274ead4ec90da8.sqlite`
+fait 725 696 512 octets ; elle contient 9 548 objets et 16 284 compétences.
+L'identité `27137957/global` et `PRAGMA quick_check` sont vérifiées par le test.
+Une réouverture en lecture seule confirme l'absence de violation de clé étrangère.
+Le catalogue actif n'a pas été remplacé. Les images et le parcours Windows
+complet restent à vérifier sur le client : cette recette réutilise les fichiers
+déjà extraits, sans les archives PAK/IoStore originales.
+
+La suite complète passe (365 tests, 23 ignorés), les tests locaux ciblés
+repassent après l'isolation des contrats par identifiant, et Clippy ne signale
+aucun avertissement. Cette isolation empêche deux builds partageant un mapping
+d'écraser leur fichier `schemas.json`. Le build Windows debug a réussi et a
+été déplacé vers `~/projects/aetheris/target/windows/debug` avec la commande
+prescrite. L'exécutable livré contient le nouveau contrat et le sélecteur
+`GLOBAL_QA_LIVECOPY`.

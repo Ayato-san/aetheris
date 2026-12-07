@@ -1,5 +1,26 @@
 # Inventaire des sources du client (#75)
 
+## Mapping du client Steam 27056241
+
+`prepare_27056241_mapping.py` reproduit le mapping adapté, sans modifier la
+source. Il exige l'empreinte exacte du mapping 26581260 et ne remplace que
+les deux structures dont le layout a changé :
+
+```sh
+python3 tools/game-data/prepare_27056241_mapping.py \
+  resources/game-data/steam-26581260.usmap /tmp/steam-27056241.usmap
+```
+
+L'octet supplémentaire de `BMShopGoods` et les neuf colonnes de contexte de
+`InputEvent` conservent leurs empreintes comme noms `Uninterpreted_<hash>`.
+Leur sens métier et leurs nouveaux noms ne sont pas supposés. Les contextes
+conservent leurs valeurs `EAionInputContextState::Allow/Deny` ; l'octet de
+boutique reste un entier non signé, sans supposer un booléen.
+Les détails, les empreintes des fichiers vérifiés et les limites sont dans
+[la validation du client réel](../../docs/game-data-47.md).
+
+## Inventaire exploratoire
+
 Outil de maintenance en Python standard, exécuté sur une copie locale déjà
 déchiffrée. Il appelle le lecteur Rust `aetheris-game-data probe-table` ; Python
 n'est pas une dépendance de l'extraction en production. Il ne lit ni ne modifie

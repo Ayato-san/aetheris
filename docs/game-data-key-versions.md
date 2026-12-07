@@ -2,8 +2,10 @@
 
 Analyse statique du 3 décembre 2026, après mise à jour des dépôts de
 `~/digging/aion-metters`, puis adaptation du lecteur Rust et tests sur fixtures.
-Aucun import réel de client 2.0.14 exécuté ; aucune clé de contenu reproduite
-dans cette note.
+À cette date, aucun import réel de client 2.0.14 n'avait été exécuté. Le
+[complément du 5 décembre](game-data-47.md#adaptation-du-contrat-27056241global)
+documente le contrat ajouté et le catalogue construit depuis l'extraction
+réelle reçue. Aucune clé de contenu n'est reproduite dans cette note.
 
 ## Deux changements distincts
 
@@ -90,13 +92,21 @@ sur l’index. Les fixtures indépendantes et les rejets sont décrits dans
 [la protection des données](game-data-protection.md) et
 [leur provenance](../tests/fixtures/README.md).
 
-Le contrat de schémas embarqué de [local_builtin.rs](../src/game_data/local_builtin.rs)
-reste limité au build Steam `26581260`. L’implémentation et ces fixtures ne
-permettent pas d’annoncer une compatibilité avec 2.0.14 / `27056241`, même si
-la dérivation trouve un contexte valide. Les schémas métier devront également
-être vérifiés sur les fichiers et le mapping de ce build.
+Le contrat historique reste limité au build Steam `26581260`. Le 5 décembre,
+un [contrat distinct pour `27056241/global`](game-data-47.md#adaptation-du-contrat-27056241global)
+a été intégré après contrôle des fichiers réels reçus : 353 tables,
+24 localisations et construction du catalogue. Deux layouts sont adaptés avec
+les champs non interprétés conservés sous leur empreinte. La seule découverte
+d'un contexte cryptographique valide ne constitue toujours pas une déclaration
+de compatibilité pour un autre build.
 
 Pour l’epic #38, vérifier et adapter ces couches de lecture (#41/#42), avec
 des fixtures de régression dans la validation #47, doit précéder la recette
 #46 sur le client actuel et les mesures #86. La validation historique du build
 `26581260` reste distincte de cette extension de compatibilité.
+
+
+Le build Steam `27137957` est traité par un contrat distinct, vérifié sur
+l’extraction réelle du 5 décembre. Son sélecteur `GLOBAL_QA_LIVECOPY` est
+reconnu comme distribution globale ; les tables et localisations déclarées
+restent identiques au build `27056241`. Voir la [recette #47](game-data-47.md#extraction-du-build-27137957-5-décembre).

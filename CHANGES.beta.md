@@ -13,6 +13,13 @@
 
 ### Fixes
 
+- Catalogue local : reconnaissance de `GLOBAL_QA_LIVECOPY` et contrat du build
+  Steam `27137957`, avec les chemins exacts de son extraction.
+
+- Catalogue local : ajout du contrat du client Steam `27056241/global` (2.0.14),
+  avec les nouveaux layouts de boutique et de contextes d’entrée. L’ancien
+  contrat reste réservé au build `26581260`.
+
 - Lecteur des données du jeu : prise en charge des nouveaux préfixes LZ4 et
   conteneurs de tables ATBK introduits en 2.0.14. L’activation d’un nouveau
   build reste conditionnée à la validation de ses schémas.

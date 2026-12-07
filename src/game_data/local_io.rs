@@ -755,8 +755,11 @@ fn distribution(bytes: &[u8]) -> Option<&'static str> {
         .filter_map(|line| line.split_once('='))
         .find_map(|(key, value)| {
             (key.trim().eq_ignore_ascii_case("NCCRAppIDKey")
-                && value.trim().trim_matches('"') == "GLOBAL_LIVE_DIST")
-                .then_some("global")
+                && matches!(
+                    value.trim().trim_matches('"'),
+                    "GLOBAL_LIVE_DIST" | "GLOBAL_QA_LIVECOPY"
+                ))
+            .then_some("global")
         })
 }
 fn classify(default: FailureKind, error: impl ToString) -> Failure {
@@ -1066,6 +1069,11 @@ mod tests {
             Some("global")
         );
         assert_eq!(distribution(b"NCCRAppIDKey=UNKNOWN"), None);
+        assert_eq!(
+            distribution(b"NCCRAppIDKey=GLOBAL_QA_LIVECOPY"),
+            Some("global")
+        );
+        assert_eq!(distribution(b"NCCRAppIDKey=GLOBAL_QA_UNKNOWN"), None);
     }
     #[test]
     fn changed_archives_reset_consent_but_keep_last_cache() {
