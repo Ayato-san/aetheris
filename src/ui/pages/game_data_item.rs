@@ -2,7 +2,7 @@
 use super::catalogue_card::{self, section};
 use crate::ui::{
     components::Slider,
-    theme::{self, tokens as t},
+    theme::{aion2 as theme, tokens as t},
 };
 use aetheris::game_data::debug_browser::ItemCard;
 use aetheris::game_data::debug_browser::display_numbers::{Presentation, number};
@@ -90,7 +90,7 @@ impl ItemPresentation {
                 .or(i.description_en.as_ref())
         };
         let title_color = if unique {
-            t::TOKEN_GRADE_UNIQUE_LIGHT
+            t::TOKEN_AION2_GRADE_UNIQUE_LIGHT
         } else {
             theme::TEXT
         };
@@ -132,7 +132,7 @@ impl ItemPresentation {
                             .child(
                                 div()
                                     .text_color(rgb(if unique {
-                                        t::TOKEN_GRADE_UNIQUE
+                                        t::TOKEN_AION2_GRADE_UNIQUE
                                     } else {
                                         theme::TEXT
                                     }))

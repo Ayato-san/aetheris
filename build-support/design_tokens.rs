@@ -183,19 +183,54 @@ pub fn generate(source: &str) -> Result<String> {
     let mut tokens = BTreeMap::new();
     flatten(&document["Global"], "", &mut tokens);
     flatten(&document["Components"], "components", &mut tokens);
+    generate_tokens(&tokens)
+}
+
+/// Native Penpot export. Only the active aion2 set participates; resolvedValue
+/// contains the corrected active-set alpha, unlike apiResolvedValue.
+pub fn generate_aion2(source: &str) -> Result<String> {
+    let document: Value = serde_json::from_str(source).map_err(|e| e.to_string())?;
+    if document["name"] != "aion2" || document["active"] != true {
+        return Err("expected the active aion2 token set".into());
+    }
+    let mut tokens = BTreeMap::new();
+    for token in document["tokens"]
+        .as_array()
+        .ok_or("missing native tokens")?
+    {
+        let name = token["name"].as_str().ok_or("missing native token name")?;
+        let kind = token["type"].as_str().ok_or("missing native token type")?;
+        let kind = match kind {
+            "sizing" | "spacing" | "borderWidth" => "dimension",
+            other => other,
+        };
+        if tokens
+            .insert(
+                format!("aion2.{name}"),
+                serde_json::json!({"$type":kind,"$value":token["resolvedValue"]}),
+            )
+            .is_some()
+        {
+            return Err(format!("duplicate native token: {name}"));
+        }
+    }
+    generate_tokens(&tokens)
+}
+
+fn generate_tokens(tokens: &BTreeMap<String, Value>) -> Result<String> {
     if tokens.is_empty() {
         return Err("no design tokens".into());
     }
     let mut output = String::new();
     let mut names = BTreeSet::new();
-    for (path, token) in &tokens {
+    for (path, token) in tokens {
         let name = identifier(path);
         if !names.insert(name.clone()) {
             return Err(format!("duplicate generated identifier: {name}"));
         }
         let value = resolve(
             &token["$value"],
-            &tokens,
+            tokens,
             &mut BTreeSet::from([path.clone()]),
         )?;
         let declaration = match token["$type"].as_str().ok_or("missing token type")? {
@@ -242,6 +277,22 @@ pub fn generate(source: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_tokens_use_only_the_active_set_and_preserve_corrected_alpha() {
+        let source = include_str!("../resources/aion2-tokens.json");
+        let output = generate_aion2(source).unwrap();
+        assert!(output.contains("TOKEN_AION2_PALETTE_ACCENT_SELECTED: u32 = 0x002a5c4d"));
+        assert!(output.contains("TOKEN_AION2_GRADE_COMMON_BACKGROUND: u32 = 0x9a9a9a2e"));
+        assert!(output.contains("TOKEN_AION2_SPACING_16: f32 = 16.0"));
+        let mut document: Value = serde_json::from_str(source).unwrap();
+        document["Global"] = serde_json::json!({"palette":{"accent":"#ffffff"}});
+        for token in document["tokens"].as_array_mut().unwrap() {
+            token["apiResolvedValue"] = Value::String("#ffffff".into());
+        }
+        assert_eq!(generate_aion2(&document.to_string()).unwrap(), output);
+        document["active"] = Value::Bool(false);
+        assert!(generate_aion2(&document.to_string()).is_err());
+    }
     #[test]
     fn aliases_and_arithmetic_follow_source_changes() {
         let source = include_str!("../resources/design-tokens.json");

@@ -70,7 +70,7 @@ path = "src/bin/game_data.rs"
 lto = "thin"
 strip = true
 
-# Optimized local measurements with the development launcher and Database page.
+# Optimized local measurements with the development launcher and Data workspace.
 # Distribution builds continue to use release and require their signed manifest.
 [profile.profiling]
 inherits = "release"

@@ -3,6 +3,7 @@
     not(debug_assertions),
     allow(dead_code, reason = "tokens for controls awaiting page migration")
 )]
+pub(crate) mod aion2;
 pub(crate) mod controls;
 mod palette;
 #[allow(dead_code, reason = "complete Penpot token catalog")]

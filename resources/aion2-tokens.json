@@ -1,0 +1,1705 @@
+{
+  "id": "f5a09f90-3af9-805b-8009-02a32e07a241",
+  "name": "aion2",
+  "active": true,
+  "tokens": [
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a388d04fb3",
+      "name": "grade.unique",
+      "type": "color",
+      "value": "#deb833",
+      "description": "",
+      "resolvedValue": "#deb833",
+      "resolvedValueString": "#deb833",
+      "apiResolvedValue": "#deb833",
+      "apiResolvedValueString": "#deb833",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a388d99075",
+      "name": "grade.unique-light",
+      "type": "color",
+      "value": "#f2d982",
+      "description": "",
+      "resolvedValue": "#f2d982",
+      "resolvedValueString": "#f2d982",
+      "apiResolvedValue": "#f2d982",
+      "apiResolvedValueString": "#f2d982",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a388df54bd",
+      "name": "grade.common",
+      "type": "color",
+      "value": "#9A9A9A",
+      "description": "",
+      "resolvedValue": "#9A9A9A",
+      "resolvedValueString": "#9A9A9A",
+      "apiResolvedValue": "#9A9A9A",
+      "apiResolvedValueString": "#9A9A9A",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a388e6ad38",
+      "name": "grade.common-background",
+      "type": "color",
+      "value": "{grade.common}2E",
+      "description": "",
+      "resolvedValue": "#9A9A9A2E",
+      "resolvedValueString": "#9A9A9A2E",
+      "apiResolvedValue": null,
+      "apiResolvedValueString": "",
+      "resolution": {
+        "status": "resolved",
+        "method": "reference-alpha"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a388ec9f07",
+      "name": "grade.rare",
+      "type": "color",
+      "value": "#4E9D3A",
+      "description": "",
+      "resolvedValue": "#4E9D3A",
+      "resolvedValueString": "#4E9D3A",
+      "apiResolvedValue": "#4E9D3A",
+      "apiResolvedValueString": "#4E9D3A",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a388f299be",
+      "name": "grade.rare-background",
+      "type": "color",
+      "value": "{grade.rare}2E",
+      "description": "",
+      "resolvedValue": "#4E9D3A2E",
+      "resolvedValueString": "#4E9D3A2E",
+      "apiResolvedValue": null,
+      "apiResolvedValueString": "",
+      "resolution": {
+        "status": "resolved",
+        "method": "reference-alpha"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a388f80b3e",
+      "name": "grade.epic",
+      "type": "color",
+      "value": "#159DD4",
+      "description": "",
+      "resolvedValue": "#159DD4",
+      "resolvedValueString": "#159DD4",
+      "apiResolvedValue": "#159DD4",
+      "apiResolvedValueString": "#159DD4",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a389009e5f",
+      "name": "grade.epic-background",
+      "type": "color",
+      "value": "{grade.epic}2E",
+      "description": "",
+      "resolvedValue": "#159DD42E",
+      "resolvedValueString": "#159DD42E",
+      "apiResolvedValue": null,
+      "apiResolvedValueString": "",
+      "resolution": {
+        "status": "resolved",
+        "method": "reference-alpha"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a3890912a9",
+      "name": "grade.unique-background",
+      "type": "color",
+      "value": "{grade.unique}2E",
+      "description": "",
+      "resolvedValue": "#deb8332E",
+      "resolvedValueString": "#deb8332E",
+      "apiResolvedValue": null,
+      "apiResolvedValueString": "",
+      "resolution": {
+        "status": "resolved",
+        "method": "reference-alpha"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a3890ec45e",
+      "name": "grade.heroic",
+      "type": "color",
+      "value": "#CE560A",
+      "description": "",
+      "resolvedValue": "#CE560A",
+      "resolvedValueString": "#CE560A",
+      "apiResolvedValue": "#CE560A",
+      "apiResolvedValueString": "#CE560A",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a389146279",
+      "name": "grade.heroic-background",
+      "type": "color",
+      "value": "{grade.heroic}2E",
+      "description": "",
+      "resolvedValue": "#CE560A2E",
+      "resolvedValueString": "#CE560A2E",
+      "apiResolvedValue": null,
+      "apiResolvedValueString": "",
+      "resolution": {
+        "status": "resolved",
+        "method": "reference-alpha"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a3891f8ba8",
+      "name": "grade.special",
+      "type": "color",
+      "value": "#00D4D4",
+      "description": "",
+      "resolvedValue": "#00D4D4",
+      "resolvedValueString": "#00D4D4",
+      "apiResolvedValue": "#00D4D4",
+      "apiResolvedValueString": "#00D4D4",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a389296e97",
+      "name": "grade.special-background",
+      "type": "color",
+      "value": "{grade.special}2E",
+      "description": "",
+      "resolvedValue": "#00D4D42E",
+      "resolvedValueString": "#00D4D42E",
+      "apiResolvedValue": null,
+      "apiResolvedValueString": "",
+      "resolution": {
+        "status": "resolved",
+        "method": "reference-alpha"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a35db4ba",
+      "name": "class.elementalist",
+      "type": "color",
+      "value": "#D06BD0",
+      "description": "",
+      "resolvedValue": "#D06BD0",
+      "resolvedValueString": "#D06BD0",
+      "apiResolvedValue": "#D06BD0",
+      "apiResolvedValueString": "#D06BD0",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a36a1e93",
+      "name": "class.assassin",
+      "type": "color",
+      "value": "#A4E79B",
+      "description": "",
+      "resolvedValue": "#A4E79B",
+      "resolvedValueString": "#A4E79B",
+      "apiResolvedValue": "#A4E79B",
+      "apiResolvedValueString": "#A4E79B",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a375c632",
+      "name": "class.chanter",
+      "type": "color",
+      "value": "#E4A55C",
+      "description": "",
+      "resolvedValue": "#E4A55C",
+      "resolvedValueString": "#E4A55C",
+      "apiResolvedValue": "#E4A55C",
+      "apiResolvedValueString": "#E4A55C",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a37d536c",
+      "name": "class.cleric",
+      "type": "color",
+      "value": "#E7D07D",
+      "description": "",
+      "resolvedValue": "#E7D07D",
+      "resolvedValueString": "#E7D07D",
+      "apiResolvedValue": "#E7D07D",
+      "apiResolvedValueString": "#E7D07D",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a383e432",
+      "name": "class.fighter",
+      "type": "color",
+      "value": "#E77171",
+      "description": "",
+      "resolvedValue": "#E77171",
+      "resolvedValueString": "#E77171",
+      "apiResolvedValue": "#E77171",
+      "apiResolvedValueString": "#E77171",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a389e388",
+      "name": "class.gladiator",
+      "type": "color",
+      "value": "#86DEF4",
+      "description": "",
+      "resolvedValue": "#86DEF4",
+      "resolvedValueString": "#86DEF4",
+      "apiResolvedValue": "#86DEF4",
+      "apiResolvedValueString": "#86DEF4",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a391b598",
+      "name": "class.ranger",
+      "type": "color",
+      "value": "#62B190",
+      "description": "",
+      "resolvedValue": "#62B190",
+      "resolvedValueString": "#62B190",
+      "apiResolvedValue": "#62B190",
+      "apiResolvedValueString": "#62B190",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a397c07e",
+      "name": "class.sorcerer",
+      "type": "color",
+      "value": "#B78DF3",
+      "description": "",
+      "resolvedValue": "#B78DF3",
+      "resolvedValueString": "#B78DF3",
+      "apiResolvedValue": "#B78DF3",
+      "apiResolvedValueString": "#B78DF3",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a39e4475",
+      "name": "class.templar",
+      "type": "color",
+      "value": "#7DA0FA",
+      "description": "",
+      "resolvedValue": "#7DA0FA",
+      "resolvedValueString": "#7DA0FA",
+      "apiResolvedValue": "#7DA0FA",
+      "apiResolvedValueString": "#7DA0FA",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a3a82be5",
+      "name": "palette.green",
+      "type": "color",
+      "value": "#47C77B",
+      "description": "",
+      "resolvedValue": "#47C77B",
+      "resolvedValueString": "#47C77B",
+      "apiResolvedValue": "#47C77B",
+      "apiResolvedValueString": "#47C77B",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a3afc8d8",
+      "name": "palette.text",
+      "type": "color",
+      "value": "#F4F4F5",
+      "description": "",
+      "resolvedValue": "#F4F4F5",
+      "resolvedValueString": "#F4F4F5",
+      "apiResolvedValue": "#F4F4F5",
+      "apiResolvedValueString": "#F4F4F5",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a3b7b3c4",
+      "name": "palette.panel",
+      "type": "color",
+      "value": "#151515",
+      "description": "",
+      "resolvedValue": "#151515",
+      "resolvedValueString": "#151515",
+      "apiResolvedValue": "#151515",
+      "apiResolvedValueString": "#151515",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a3c2f345",
+      "name": "palette.blue",
+      "type": "color",
+      "value": "#55A8EB",
+      "description": "",
+      "resolvedValue": "#55A8EB",
+      "resolvedValueString": "#55A8EB",
+      "apiResolvedValue": "#55A8EB",
+      "apiResolvedValueString": "#55A8EB",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a3cb51f7",
+      "name": "palette.bg",
+      "type": "color",
+      "value": "#101010",
+      "description": "",
+      "resolvedValue": "#101010",
+      "resolvedValueString": "#101010",
+      "apiResolvedValue": "#101010",
+      "apiResolvedValueString": "#101010",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a3d3112f",
+      "name": "palette.red",
+      "type": "color",
+      "value": "#FF6268",
+      "description": "",
+      "resolvedValue": "#FF6268",
+      "resolvedValueString": "#FF6268",
+      "apiResolvedValue": "#FF6268",
+      "apiResolvedValueString": "#FF6268",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a3db2fa0",
+      "name": "palette.hover",
+      "type": "color",
+      "value": "#282828",
+      "description": "",
+      "resolvedValue": "#282828",
+      "resolvedValueString": "#282828",
+      "apiResolvedValue": "#282828",
+      "apiResolvedValueString": "#282828",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a3e237b6",
+      "name": "palette.muted",
+      "type": "color",
+      "value": "#A3A3A3",
+      "description": "",
+      "resolvedValue": "#A3A3A3",
+      "resolvedValueString": "#A3A3A3",
+      "apiResolvedValue": "#A3A3A3",
+      "apiResolvedValueString": "#A3A3A3",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a3ea5343",
+      "name": "palette.accent",
+      "type": "color",
+      "value": "#65d1b2",
+      "description": "",
+      "resolvedValue": "#65d1b2",
+      "resolvedValueString": "#65d1b2",
+      "apiResolvedValue": "#65d1b2",
+      "apiResolvedValueString": "#65d1b2",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a3f337c5",
+      "name": "palette.gold",
+      "type": "color",
+      "value": "#EBCB79",
+      "description": "",
+      "resolvedValue": "#EBCB79",
+      "resolvedValueString": "#EBCB79",
+      "apiResolvedValue": "#EBCB79",
+      "apiResolvedValueString": "#EBCB79",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a3fcfd00",
+      "name": "palette.accent-selected",
+      "type": "color",
+      "value": "#2a5c4d",
+      "description": "",
+      "resolvedValue": "#2a5c4d",
+      "resolvedValueString": "#2a5c4d",
+      "apiResolvedValue": "#2a5c4d",
+      "apiResolvedValueString": "#2a5c4d",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a404fdd1",
+      "name": "palette.raised",
+      "type": "color",
+      "value": "#1B1B1B",
+      "description": "",
+      "resolvedValue": "#1B1B1B",
+      "resolvedValueString": "#1B1B1B",
+      "apiResolvedValue": "#1B1B1B",
+      "apiResolvedValueString": "#1B1B1B",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a40d7864",
+      "name": "palette.border",
+      "type": "color",
+      "value": "#292929",
+      "description": "",
+      "resolvedValue": "#292929",
+      "resolvedValueString": "#292929",
+      "apiResolvedValue": "#292929",
+      "apiResolvedValueString": "#292929",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a5a416718c",
+      "name": "palette.purple",
+      "type": "color",
+      "value": "#B987F5",
+      "description": "",
+      "resolvedValue": "#B987F5",
+      "resolvedValueString": "#B987F5",
+      "apiResolvedValue": "#B987F5",
+      "apiResolvedValueString": "#B987F5",
+      "resolution": {
+        "status": "resolved",
+        "method": "literal"
+      }
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b62f62a4",
+      "name": "spacing.4",
+      "type": "spacing",
+      "value": "{rem}*0.25",
+      "description": "",
+      "resolvedValue": 4,
+      "resolvedValueString": "4"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b632c61d",
+      "name": "spacing.8",
+      "type": "spacing",
+      "value": "{rem}*0.5",
+      "description": "",
+      "resolvedValue": 8,
+      "resolvedValueString": "8"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b6364c43",
+      "name": "spacing.12",
+      "type": "spacing",
+      "value": "{rem}*0.75",
+      "description": "",
+      "resolvedValue": 12,
+      "resolvedValueString": "12"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b639fa8f",
+      "name": "spacing.16",
+      "type": "spacing",
+      "value": "{rem}",
+      "description": "",
+      "resolvedValue": 16,
+      "resolvedValueString": "16"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b63da85f",
+      "name": "spacing.24",
+      "type": "spacing",
+      "value": "{rem}*1.5",
+      "description": "",
+      "resolvedValue": 24,
+      "resolvedValueString": "24"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b6412e05",
+      "name": "spacing.32",
+      "type": "spacing",
+      "value": "2*{rem}",
+      "description": "",
+      "resolvedValue": 32,
+      "resolvedValueString": "32"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b6446db9",
+      "name": "spacing.48",
+      "type": "spacing",
+      "value": "3*{rem}",
+      "description": "",
+      "resolvedValue": 48,
+      "resolvedValueString": "48"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b6482848",
+      "name": "spacing.64",
+      "type": "spacing",
+      "value": "4*{rem}",
+      "description": "",
+      "resolvedValue": 64,
+      "resolvedValueString": "64"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b6729312",
+      "name": "font-size.10",
+      "type": "fontSizes",
+      "value": "{rem}*0.625",
+      "description": "",
+      "resolvedValue": 10,
+      "resolvedValueString": "10"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b67677f2",
+      "name": "font-size.12",
+      "type": "fontSizes",
+      "value": "{rem}*0.75",
+      "description": "",
+      "resolvedValue": 12,
+      "resolvedValueString": "12"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b67ac096",
+      "name": "font-size.13",
+      "type": "fontSizes",
+      "value": "{rem}*0.8125",
+      "description": "",
+      "resolvedValue": 13,
+      "resolvedValueString": "13"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b67fa724",
+      "name": "font-size.14",
+      "type": "fontSizes",
+      "value": "{rem}*0.875",
+      "description": "",
+      "resolvedValue": 14,
+      "resolvedValueString": "14"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b6842399",
+      "name": "font-size.16",
+      "type": "fontSizes",
+      "value": "{rem}",
+      "description": "",
+      "resolvedValue": 16,
+      "resolvedValueString": "16"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b68c5f1f",
+      "name": "font-size.24",
+      "type": "fontSizes",
+      "value": "{rem}*1.5",
+      "description": "",
+      "resolvedValue": 24,
+      "resolvedValueString": "24"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b690b55b",
+      "name": "font-size.28",
+      "type": "fontSizes",
+      "value": "{rem}*1.75",
+      "description": "",
+      "resolvedValue": 28,
+      "resolvedValueString": "28"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b6a40d18",
+      "name": "size.icon-sm",
+      "type": "sizing",
+      "value": "{rem}*0.875",
+      "description": "",
+      "resolvedValue": 14,
+      "resolvedValueString": "14"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b6a95c07",
+      "name": "size.icon-md",
+      "type": "sizing",
+      "value": "{rem}",
+      "description": "",
+      "resolvedValue": 16,
+      "resolvedValueString": "16"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b6aed775",
+      "name": "size.icon-lg",
+      "type": "sizing",
+      "value": "{rem}*1.25",
+      "description": "",
+      "resolvedValue": 20,
+      "resolvedValueString": "20"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a6b6f0523c",
+      "name": "border-width.default",
+      "type": "borderWidth",
+      "value": "1px",
+      "description": "",
+      "resolvedValue": 1,
+      "resolvedValueString": "1"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a856493180",
+      "name": "rem",
+      "type": "sizing",
+      "value": "16px",
+      "description": "",
+      "resolvedValue": 16,
+      "resolvedValueString": "16"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a98e38a7c3",
+      "name": "mono",
+      "type": "fontFamilies",
+      "value": [
+        "'Chivo Mono'",
+        "ui-monospace",
+        "SFMono-Regular",
+        "Menlo",
+        "Monaco",
+        "Consolas",
+        "'Liberation Mono'",
+        "'Courier New'",
+        "monospace"
+      ],
+      "description": "",
+      "resolvedValue": [
+        "Chivo Mono",
+        "ui-monospace",
+        "SFMono-Regular",
+        "Menlo",
+        "Monaco",
+        "Consolas",
+        "Liberation Mono",
+        "Courier New",
+        "monospace"
+      ],
+      "resolvedValueString": "Chivo Mono,ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,Liberation Mono,Courier New,monospace"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02a9d5731ed1",
+      "name": "sans",
+      "type": "fontFamilies",
+      "value": [
+        "Montserrat",
+        "'-apple-system'",
+        "BlinkMacSystemFont",
+        "'Segoe UI'",
+        "Roboto",
+        "'Helvetica Neue'",
+        "'Noto Sans'",
+        "Arial",
+        "sans-serif",
+        "'Apple Color Emoji'",
+        "'Segoe UI Emoji'",
+        "'Segoe UI Symbol'",
+        "'Noto Color Emoji'"
+      ],
+      "description": "",
+      "resolvedValue": [
+        "Montserrat",
+        "-apple-system",
+        "BlinkMacSystemFont",
+        "Segoe UI",
+        "Roboto",
+        "Helvetica Neue",
+        "Noto Sans",
+        "Arial",
+        "sans-serif",
+        "Apple Color Emoji",
+        "Segoe UI Emoji",
+        "Segoe UI Symbol",
+        "Noto Color Emoji"
+      ],
+      "resolvedValueString": "Montserrat,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica Neue,Noto Sans,Arial,sans-serif,Apple Color Emoji,Segoe UI Emoji,Segoe UI Symbol,Noto Color Emoji"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02ad2ec3d1d3",
+      "name": "spacing.2",
+      "type": "spacing",
+      "value": "{rem}*0.125",
+      "description": "",
+      "resolvedValue": 2,
+      "resolvedValueString": "2"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02ad2ed96af9",
+      "name": "spacing.3",
+      "type": "spacing",
+      "value": "{rem}*0.1875",
+      "description": "",
+      "resolvedValue": 3,
+      "resolvedValueString": "3"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02ad2ef5ccac",
+      "name": "spacing.5",
+      "type": "spacing",
+      "value": "{rem}*0.3125",
+      "description": "",
+      "resolvedValue": 5,
+      "resolvedValueString": "5"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02ad2f0d9f47",
+      "name": "spacing.6",
+      "type": "spacing",
+      "value": "{rem}*0.375",
+      "description": "",
+      "resolvedValue": 6,
+      "resolvedValueString": "6"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02ad2f257de2",
+      "name": "spacing.7",
+      "type": "spacing",
+      "value": "{rem}*0.4375",
+      "description": "",
+      "resolvedValue": 7,
+      "resolvedValueString": "7"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02ad2f3e2700",
+      "name": "spacing.9",
+      "type": "spacing",
+      "value": "{rem}*0.5625",
+      "description": "",
+      "resolvedValue": 9,
+      "resolvedValueString": "9"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02ad2f50eea2",
+      "name": "spacing.10",
+      "type": "spacing",
+      "value": "{rem}*0.625",
+      "description": "",
+      "resolvedValue": 10,
+      "resolvedValueString": "10"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02ad2f646afb",
+      "name": "spacing.14",
+      "type": "spacing",
+      "value": "{rem}*0.875",
+      "description": "",
+      "resolvedValue": 14,
+      "resolvedValueString": "14"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02ad2f7983c3",
+      "name": "spacing.20",
+      "type": "spacing",
+      "value": "{rem}*1.25",
+      "description": "",
+      "resolvedValue": 20,
+      "resolvedValueString": "20"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02ad3032ca49",
+      "name": "font-size.11",
+      "type": "fontSizes",
+      "value": "{rem}*0.6875",
+      "description": "",
+      "resolvedValue": 11,
+      "resolvedValueString": "11"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02b59555d6bd",
+      "name": "radius.sm",
+      "type": "borderRadius",
+      "value": "{rem}*0.25",
+      "description": "",
+      "resolvedValue": 4,
+      "resolvedValueString": "4"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02b595629660",
+      "name": "radius.md",
+      "type": "borderRadius",
+      "value": "{rem}*0.5",
+      "description": "",
+      "resolvedValue": 8,
+      "resolvedValueString": "8"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02b5956ea1b0",
+      "name": "radius.lg",
+      "type": "borderRadius",
+      "value": "{rem}*0.75",
+      "description": "",
+      "resolvedValue": 12,
+      "resolvedValueString": "12"
+    },
+    {
+      "id": "f5a09f90-3af9-805b-8009-02b59578c65c",
+      "name": "radius.full",
+      "type": "borderRadius",
+      "value": "9999px",
+      "description": "",
+      "resolvedValue": 9999,
+      "resolvedValueString": "9999"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b674d7ee94",
+      "name": "font-weight.regular",
+      "type": "fontWeights",
+      "value": "400",
+      "description": "",
+      "resolvedValue": 400,
+      "resolvedValueString": "400"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b674e1b564",
+      "name": "font-weight.medium",
+      "type": "fontWeights",
+      "value": "500",
+      "description": "",
+      "resolvedValue": 500,
+      "resolvedValueString": "500"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b674ec5b93",
+      "name": "font-weight.semibold",
+      "type": "fontWeights",
+      "value": "600",
+      "description": "",
+      "resolvedValue": 600,
+      "resolvedValueString": "600"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b674f58cba",
+      "name": "font-weight.bold",
+      "type": "fontWeights",
+      "value": "700",
+      "description": "",
+      "resolvedValue": 700,
+      "resolvedValueString": "700"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b674ff1dbf",
+      "name": "typography.body",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{sans}"
+        ],
+        "fontSize": "{font-size.13}",
+        "fontWeight": "{font-weight.regular}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Montserrat",
+            "-apple-system",
+            "BlinkMacSystemFont",
+            "Segoe UI",
+            "Roboto",
+            "Helvetica Neue",
+            "Noto Sans",
+            "Arial",
+            "sans-serif",
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+            "Noto Color Emoji"
+          ],
+          "fontSizes": 13,
+          "fontWeights": "400",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b6838c946f",
+      "name": "typography.caption",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{sans}"
+        ],
+        "fontSize": "{font-size.12}",
+        "fontWeight": "{font-weight.regular}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Montserrat",
+            "-apple-system",
+            "BlinkMacSystemFont",
+            "Segoe UI",
+            "Roboto",
+            "Helvetica Neue",
+            "Noto Sans",
+            "Arial",
+            "sans-serif",
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+            "Noto Color Emoji"
+          ],
+          "fontSizes": 12,
+          "fontWeights": "400",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b683af733a",
+      "name": "typography.label",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{sans}"
+        ],
+        "fontSize": "{font-size.12}",
+        "fontWeight": "{font-weight.medium}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Montserrat",
+            "-apple-system",
+            "BlinkMacSystemFont",
+            "Segoe UI",
+            "Roboto",
+            "Helvetica Neue",
+            "Noto Sans",
+            "Arial",
+            "sans-serif",
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+            "Noto Color Emoji"
+          ],
+          "fontSizes": 12,
+          "fontWeights": "500",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b683d1d242",
+      "name": "typography.button",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{sans}"
+        ],
+        "fontSize": "{font-size.13}",
+        "fontWeight": "{font-weight.semibold}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Montserrat",
+            "-apple-system",
+            "BlinkMacSystemFont",
+            "Segoe UI",
+            "Roboto",
+            "Helvetica Neue",
+            "Noto Sans",
+            "Arial",
+            "sans-serif",
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+            "Noto Color Emoji"
+          ],
+          "fontSizes": 13,
+          "fontWeights": "600",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b683f1bb70",
+      "name": "typography.body-large",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{sans}"
+        ],
+        "fontSize": "{font-size.14}",
+        "fontWeight": "{font-weight.regular}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Montserrat",
+            "-apple-system",
+            "BlinkMacSystemFont",
+            "Segoe UI",
+            "Roboto",
+            "Helvetica Neue",
+            "Noto Sans",
+            "Arial",
+            "sans-serif",
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+            "Noto Color Emoji"
+          ],
+          "fontSizes": 14,
+          "fontWeights": "400",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b68415c00e",
+      "name": "typography.item-name",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{sans}"
+        ],
+        "fontSize": "{font-size.14}",
+        "fontWeight": "{font-weight.medium}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Montserrat",
+            "-apple-system",
+            "BlinkMacSystemFont",
+            "Segoe UI",
+            "Roboto",
+            "Helvetica Neue",
+            "Noto Sans",
+            "Arial",
+            "sans-serif",
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+            "Noto Color Emoji"
+          ],
+          "fontSizes": 14,
+          "fontWeights": "500",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b68439c980",
+      "name": "typography.title-small",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{sans}"
+        ],
+        "fontSize": "{font-size.14}",
+        "fontWeight": "{font-weight.semibold}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Montserrat",
+            "-apple-system",
+            "BlinkMacSystemFont",
+            "Segoe UI",
+            "Roboto",
+            "Helvetica Neue",
+            "Noto Sans",
+            "Arial",
+            "sans-serif",
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+            "Noto Color Emoji"
+          ],
+          "fontSizes": 14,
+          "fontWeights": "600",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b6845e7f4f",
+      "name": "typography.title",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{sans}"
+        ],
+        "fontSize": "{font-size.16}",
+        "fontWeight": "{font-weight.semibold}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Montserrat",
+            "-apple-system",
+            "BlinkMacSystemFont",
+            "Segoe UI",
+            "Roboto",
+            "Helvetica Neue",
+            "Noto Sans",
+            "Arial",
+            "sans-serif",
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+            "Noto Color Emoji"
+          ],
+          "fontSizes": 16,
+          "fontWeights": "600",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b684809d55",
+      "name": "typography.heading",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{sans}"
+        ],
+        "fontSize": "{font-size.24}",
+        "fontWeight": "{font-weight.bold}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Montserrat",
+            "-apple-system",
+            "BlinkMacSystemFont",
+            "Segoe UI",
+            "Roboto",
+            "Helvetica Neue",
+            "Noto Sans",
+            "Arial",
+            "sans-serif",
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+            "Noto Color Emoji"
+          ],
+          "fontSizes": 24,
+          "fontWeights": "700",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b684a5bf0f",
+      "name": "typography.heading-large",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{sans}"
+        ],
+        "fontSize": "{font-size.28}",
+        "fontWeight": "{font-weight.bold}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Montserrat",
+            "-apple-system",
+            "BlinkMacSystemFont",
+            "Segoe UI",
+            "Roboto",
+            "Helvetica Neue",
+            "Noto Sans",
+            "Arial",
+            "sans-serif",
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+            "Noto Color Emoji"
+          ],
+          "fontSizes": 28,
+          "fontWeights": "700",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b684c9daa1",
+      "name": "typography.section",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{sans}"
+        ],
+        "fontSize": "{font-size.10}",
+        "fontWeight": "{font-weight.semibold}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Montserrat",
+            "-apple-system",
+            "BlinkMacSystemFont",
+            "Segoe UI",
+            "Roboto",
+            "Helvetica Neue",
+            "Noto Sans",
+            "Arial",
+            "sans-serif",
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+            "Noto Color Emoji"
+          ],
+          "fontSizes": 10,
+          "fontWeights": "600",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b684ec9109",
+      "name": "typography.micro",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{sans}"
+        ],
+        "fontSize": "{font-size.10}",
+        "fontWeight": "{font-weight.regular}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Montserrat",
+            "-apple-system",
+            "BlinkMacSystemFont",
+            "Segoe UI",
+            "Roboto",
+            "Helvetica Neue",
+            "Noto Sans",
+            "Arial",
+            "sans-serif",
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+            "Noto Color Emoji"
+          ],
+          "fontSizes": 10,
+          "fontWeights": "400",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b685111385",
+      "name": "typography.mono-small",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{mono}"
+        ],
+        "fontSize": "{font-size.12}",
+        "fontWeight": "{font-weight.regular}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Chivo Mono",
+            "ui-monospace",
+            "SFMono-Regular",
+            "Menlo",
+            "Monaco",
+            "Consolas",
+            "Liberation Mono",
+            "Courier New",
+            "monospace"
+          ],
+          "fontSizes": 12,
+          "fontWeights": "400",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b68533c8a8",
+      "name": "typography.mono",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{mono}"
+        ],
+        "fontSize": "{font-size.13}",
+        "fontWeight": "{font-weight.medium}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Chivo Mono",
+            "ui-monospace",
+            "SFMono-Regular",
+            "Menlo",
+            "Monaco",
+            "Consolas",
+            "Liberation Mono",
+            "Courier New",
+            "monospace"
+          ],
+          "fontSizes": 13,
+          "fontWeights": "500",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b685591c3d",
+      "name": "typography.mono-quantity",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{mono}"
+        ],
+        "fontSize": "{font-size.10}",
+        "fontWeight": "{font-weight.bold}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Chivo Mono",
+            "ui-monospace",
+            "SFMono-Regular",
+            "Menlo",
+            "Monaco",
+            "Consolas",
+            "Liberation Mono",
+            "Courier New",
+            "monospace"
+          ],
+          "fontSizes": 10,
+          "fontWeights": "700",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b68583c7d8",
+      "name": "typography.mono-metric",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{mono}"
+        ],
+        "fontSize": "{font-size.24}",
+        "fontWeight": "{font-weight.bold}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Chivo Mono",
+            "ui-monospace",
+            "SFMono-Regular",
+            "Menlo",
+            "Monaco",
+            "Consolas",
+            "Liberation Mono",
+            "Courier New",
+            "monospace"
+          ],
+          "fontSizes": 24,
+          "fontWeights": "700",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b685a8b091",
+      "name": "typography.mono-shortcut",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{mono}"
+        ],
+        "fontSize": "{font-size.12}",
+        "fontWeight": "{font-weight.medium}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Chivo Mono",
+            "ui-monospace",
+            "SFMono-Regular",
+            "Menlo",
+            "Monaco",
+            "Consolas",
+            "Liberation Mono",
+            "Courier New",
+            "monospace"
+          ],
+          "fontSizes": 12,
+          "fontWeights": "500",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    },
+    {
+      "id": "1ec12e76-7188-8074-8009-02b685cf77e2",
+      "name": "typography.mono-axis",
+      "type": "typography",
+      "value": {
+        "fontFamily": [
+          "{mono}"
+        ],
+        "fontSize": "{font-size.11}",
+        "fontWeight": "{font-weight.regular}",
+        "letterSpacing": "0",
+        "lineHeight": "120%",
+        "textCase": "none",
+        "textDecoration": "none"
+      },
+      "description": "",
+      "resolvedValue": [
+        {
+          "fontFamilies": [
+            "Chivo Mono",
+            "ui-monospace",
+            "SFMono-Regular",
+            "Menlo",
+            "Monaco",
+            "Consolas",
+            "Liberation Mono",
+            "Courier New",
+            "monospace"
+          ],
+          "fontSizes": 11,
+          "fontWeights": "400",
+          "letterSpacing": 0,
+          "lineHeight": 1.2,
+          "textCase": "none",
+          "textDecoration": "none"
+        }
+      ],
+      "resolvedValueString": "[object Object]"
+    }
+  ]
+}

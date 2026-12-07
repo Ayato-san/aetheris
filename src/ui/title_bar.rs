@@ -1,7 +1,10 @@
 use aetheris::game_process::GameStatus;
-use gpui::{Context, FontWeight, MouseButton, Window, WindowControlArea, div, prelude::*, px, rgb};
+use gpui::{
+    Context, Entity, FontWeight, MouseButton, Window, WindowControlArea, div, prelude::*, px, rgb,
+};
 
 use super::app::AetherisApp;
+use super::components::text_input::TextInput;
 
 use super::{
     components::icons::{CrossIcon, SquareIcon, WindowMinimizeIcon, WindowRestoreIcon},
@@ -23,6 +26,7 @@ fn app_icon() -> std::sync::Arc<gpui::Image> {
 
 pub(crate) fn render(
     status: GameStatus,
+    search: Entity<TextInput>,
     window: &Window,
     cx: &mut Context<AetherisApp>,
 ) -> impl IntoElement {
@@ -73,6 +77,7 @@ pub(crate) fn render(
                 .child(gpui::img(app_icon()).w(px(20.0)).h(px(20.0)))
                 .child("ÆTHERIS"),
         )
+        .child(div().w(px(380.)).max_w(px(520.)).mx_4().child(search))
         .child(
             div()
                 .flex()

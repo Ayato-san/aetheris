@@ -1,7 +1,7 @@
 //! Shared Penpot card shell for item, skill and effect presentations.
 use crate::ui::{
     components::ScrollContainer,
-    theme::{self, tokens as t},
+    theme::{aion2 as theme, tokens as t},
 };
 use gpui::{
     AnyElement, Div, Image, ImageFormat, IntoElement, div, img, linear_color_stop, linear_gradient,
@@ -16,7 +16,7 @@ pub(super) fn header(unique: bool) -> Div {
         .items_center()
         .justify_between()
         .w_full()
-        .min_h(px(t::TOKEN_COMPONENTS_ITEM_CARD_HEADER_HEIGHT))
+        .min_h(px(124.))
         .p(px(12.))
         .rounded_t(px(t::TOKEN_ROUNDED_MD))
         .overflow_hidden()
@@ -38,15 +38,15 @@ pub(super) fn card(header: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
-        .w(px(t::TOKEN_COMPONENTS_ITEM_CARD_WIDTH))
+        .w_full()
         .max_w_full()
         .flex_shrink_0()
-        .p(px(2.))
-        .gap(px(2.))
+        .border_1()
+        .border_color(rgb(theme::BORDER))
         .rounded(px(t::TOKEN_ROUNDED_MD))
         .bg(rgb(theme::PANEL_MUTED))
         .text_color(rgb(theme::TEXT))
-        .text_size(px(t::TOKEN_XS))
+        .text_size(px(t::TOKEN_AION2_FONT_SIZE_13))
         .line_height(px(20.))
         .child(header)
 }
@@ -56,7 +56,9 @@ pub(super) fn section(title: Option<&'static str>) -> Div {
         .flex_col()
         .w_full()
         .flex_shrink_0()
-        .p(px(8.))
+        .p(px(12.))
+        .border_t_1()
+        .border_color(rgb(theme::BORDER))
         .bg(rgb(theme::PANEL))
         .when_some(title, |el, title| {
             el.child(
@@ -124,7 +126,6 @@ pub(super) fn scroll(content: impl IntoElement) -> AnyElement {
             .flex_col()
             .items_center()
             .w_full()
-            .p(px(16.))
             .gap(px(12.))
             .child(content),
     )

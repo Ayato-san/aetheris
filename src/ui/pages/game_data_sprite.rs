@@ -2,7 +2,7 @@
 use super::catalogue_card;
 use crate::ui::{
     components::VirtualList,
-    theme::{PANEL, PANEL_MUTED, TEXT_MUTED},
+    theme::aion2::{PANEL, PANEL_MUTED, TEXT_MUTED},
 };
 use aetheris::game_data::debug_browser::SpriteCard;
 use aetheris::game_data::debug_browser::display_numbers::{Presentation, number};
@@ -46,7 +46,7 @@ impl SpritePresentation {
     pub fn new(data: SpriteCard, cx: &App) -> Self {
         Self {
             image: catalogue_card::image(data.image.as_deref(), data.mime.as_deref()),
-            viewport: VirtualList::new(data.aliases.len() + 1, cx).gap(8.),
+            viewport: VirtualList::with_estimated_height(data.aliases.len() + 1, 96., cx).gap(8.),
             data: Rc::new(data),
         }
     }

@@ -49,20 +49,19 @@ pub(crate) enum Page {
     #[cfg(debug_assertions)]
     CombatDebug,
     #[cfg(debug_assertions)]
-    GameDataDebug,
-    #[cfg(debug_assertions)]
     Gallery,
 }
 
 pub(crate) struct AetherisApp {
     page: Page,
     game_data: Entity<super::pages::game_data::GameDataPage>,
+    pub(crate) data: Entity<super::pages::data::DataPage>,
+    _data_subscription: Subscription,
+    _data_observer: Subscription,
     _catalogue_observer: Option<Subscription>,
     combat_history: Entity<super::pages::combat_history::CombatHistoryPage>,
     #[cfg(debug_assertions)]
     capture_debug: Entity<super::pages::combat_debug::CombatDebugPage>,
-    #[cfg(debug_assertions)]
-    game_data_debug: Entity<super::pages::game_data_debug::GameDataDebugPage>,
     #[cfg(debug_assertions)]
     gallery: Entity<super::pages::gallery::Gallery>,
     pub(crate) engine_viewport: super::components::VirtualList,
@@ -96,15 +95,23 @@ pub(crate) struct AetherisApp {
 
 impl AetherisApp {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        let game_data = cx.new(super::pages::game_data::GameDataPage::new);
+        let data = cx.new(|cx| super::pages::data::DataPage::new(game_data.clone(), cx));
+        let data_subscription =
+            cx.subscribe(&data, |app, _, _: &super::pages::data::OpenData, cx| {
+                app.navigate(Page::GameData, cx);
+            });
+        let data_observer = cx.observe(&data, |_, _, cx| cx.notify());
         let mut app = Self {
             page: Page::Home,
-            game_data: cx.new(super::pages::game_data::GameDataPage::new),
+            game_data,
+            data,
+            _data_subscription: data_subscription,
+            _data_observer: data_observer,
             _catalogue_observer: None,
             combat_history: cx.new(super::pages::combat_history::CombatHistoryPage::new),
             #[cfg(debug_assertions)]
             capture_debug: cx.new(super::pages::combat_debug::CombatDebugPage::new),
-            #[cfg(debug_assertions)]
-            game_data_debug: cx.new(super::pages::game_data_debug::GameDataDebugPage::new),
             #[cfg(debug_assertions)]
             gallery: cx.new(super::pages::gallery::Gallery::new),
             engine_viewport: super::components::VirtualList::new(0, cx)
@@ -201,18 +208,12 @@ impl AetherisApp {
         })
         .detach();
         app._catalogue_observer = Some(cx.observe(&app.game_data, |app, page, cx| {
-            #[cfg(debug_assertions)]
-            {
-                let state = &page.read(cx).state;
-                let path = state.active.as_ref().map(|c| c.path.clone());
-                let notice = state.active.as_ref().map(|c| c.notice());
-                app.game_data_debug
-                    .update(cx, |browser, cx| browser.set_source(path, notice, cx));
-            }
-            #[cfg(not(debug_assertions))]
-            let _ = (app, page);
+            let source = page.read(cx).state.active.clone();
+            app.data.update(cx, |data, cx| data.set_source(source, cx));
             cx.notify();
         }));
+        let source = app.game_data.read(cx).state.active.clone();
+        app.data.update(cx, |data, cx| data.set_source(source, cx));
         cx.on_app_quit(|app, cx| {
             let catalogue = app.game_data.read(cx).service().map(|s| {
                 cx.background_spawn(async move {
@@ -305,11 +306,6 @@ impl AetherisApp {
             self.reload(cx);
         }
         super::components::dismiss_all(cx);
-        #[cfg(debug_assertions)]
-        if page == Page::GameDataDebug {
-            self.game_data_debug
-                .update(cx, |page, cx| page.activate(cx));
-        }
         self.page = page;
         cx.notify();
     }
@@ -1418,6 +1414,7 @@ impl Render for AetherisApp {
                     cx.stop_propagation();
                 } else if event.keystroke.key == "escape" {
                     app.dismiss_channel_selector(cx);
+                    app.data.update(cx, |data, cx| data.dismiss_suggestions(cx));
                 }
             }))
             .relative()
@@ -1427,7 +1424,7 @@ impl Render for AetherisApp {
             .bg(rgb(BACKGROUND))
             .text_color(rgb(TEXT))
             .font_family(super::theme::FONT_FAMILY)
-            .child(title_bar::render(self.game_status, window, cx))
+            .child(title_bar::render(self.game_status, self.data.read(cx).title_input(), window, cx))
             .child(
                 div()
                     .flex()
@@ -1453,14 +1450,12 @@ impl Render for AetherisApp {
                                 .border_color(rgb(super::theme::tokens::TOKEN_GRAY_800))
                                 .child(match self.page {
                                     Page::CombatHistory=>super::components::icons::ClockRotateLeftIcon::new(gpui::px(20.),gpui::px(20.),rgb(TEXT)).into_any_element(),
-                                    #[cfg(debug_assertions)]
-                                    Page::GameDataDebug=>super::components::icons::LayerGroupIcon::new(gpui::px(20.),gpui::px(20.),rgb(TEXT)).into_any_element(),
+                                    Page::GameData=>super::components::icons::LayerGroupIcon::new(gpui::px(20.),gpui::px(20.),rgb(super::theme::aion2::ACCENT)).into_any_element(),
                                     _=>super::components::icons::CodeIcon::new(gpui::px(20.),gpui::px(20.),rgb(TEXT)).into_any_element(),
                                 })
                                 .child(div().text_size(gpui::px(super::theme::tokens::TOKEN_SM)).child(match self.page {
-                                    Page::GameData=>"Données du jeu",Page::Home=>"Accueil",Page::CombatHistory=>"Historique",Page::EngineIni=>"Engine.ini",
+                                    Page::GameData=>"Data",Page::Home=>"Accueil",Page::CombatHistory=>"Historique",Page::EngineIni=>"Engine.ini",
                                     #[cfg(debug_assertions)] Page::CombatDebug=>"Network Debug",
-                                    #[cfg(debug_assertions)] Page::GameDataDebug=>"Database",
                                     #[cfg(debug_assertions)] Page::Gallery=>"Design System",
                                 })))
                             .when(self.page != Page::GameData && self.game_data.read(cx).state.offer, |d| d.child(
@@ -1469,7 +1464,7 @@ impl Render for AetherisApp {
                                     .child(super::components::Button::new("open-game-data","Ouvrir").element().on_click(cx.listener(|app,_,_,cx|app.navigate(Page::GameData,cx))))
                                     .child(super::components::Button::new("defer-game-data","Plus tard").element().on_click(cx.listener(|app,_,_,cx|app.game_data.read(cx).send(aetheris::game_data::local::Command::Defer))))))
                             .child(match self.page {
-                                Page::GameData => self.game_data.clone().into_any_element(),
+                                Page::GameData => self.data.clone().into_any_element(),
                                 Page::Home => self
                                     .home_viewport
                                     .element("home-viewport", |section, _, _| {
@@ -1484,14 +1479,13 @@ impl Render for AetherisApp {
                                 #[cfg(debug_assertions)]
                                 Page::CombatDebug => self.capture_debug.clone().into_any_element(),
                                 #[cfg(debug_assertions)]
-                                Page::GameDataDebug => {
-                                    self.game_data_debug.clone().into_any_element()
-                                }
-                                #[cfg(debug_assertions)]
                                 Page::Gallery => self.gallery.clone().into_any_element(),
                             }),
                     ),
             )
+            .when(self.data.read(cx).suggestions_open, |root| {
+                root.child(self.data.update(cx, |data, cx| data.suggestions(cx)))
+            })
             .when(self.update_toast_visible, |root| {
                 root.child(self.update_toast(window, cx))
             })

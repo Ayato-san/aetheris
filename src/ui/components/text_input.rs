@@ -45,6 +45,9 @@ pub(crate) struct ContentChanged;
 impl EventEmitter<ContentChanged> for TextInput {}
 pub(crate) struct Validated;
 impl EventEmitter<Validated> for TextInput {}
+/// Explicit Enter submission, distinct from accepting a draft on blur.
+pub(crate) struct Submitted;
+impl EventEmitter<Submitted> for TextInput {}
 pub(crate) struct ValueChanged;
 impl EventEmitter<ValueChanged> for TextInput {}
 pub(crate) struct DraftCancelled;
@@ -64,6 +67,8 @@ pub(crate) struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     disabled: bool,
+    compact: bool,
+    field_height: Option<f32>,
     field: FieldState,
     number_config: Option<NumberConfig>,
     on_change_requested: Option<Box<TextAcceptance>>,
@@ -79,6 +84,8 @@ impl TextInput {
     ) -> Self {
         Self {
             disabled: false,
+            compact: false,
+            field_height: None,
             field: FieldState::new(value.clone()),
             number_config: Some(NumberConfig {
                 decimals: numeric.decimal,
@@ -114,6 +121,16 @@ impl TextInput {
         );
         input.numeric = None;
         input.number_config = None;
+        input
+    }
+    pub(crate) fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+    pub(crate) fn search(placeholder: &str, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::text(placeholder, cx);
+        // Native database boards override the ordinary 40 px field height.
+        input.field_height = Some(52.);
         input
     }
     pub(crate) fn set_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -908,6 +925,7 @@ impl Render for TextInput {
                     match event.keystroke.key.as_str() {
                         "enter" => {
                             input.accept(cx);
+                            cx.emit(Submitted);
                             window.prevent_default();
                             cx.stop_propagation();
                         }
@@ -964,15 +982,31 @@ impl Render for TextInput {
             .font_weight(gpui::FontWeight(t::TOKEN_COMPONENTS_FIELD_WEIGHT))
             .text_color(rgb(t::TOKEN_COMPONENTS_FIELD_TEXT))
             .line_height(px(t::TOKEN_COMPONENTS_COMMON_LINE_HEIGHT))
-            .text_size(px(theme::FONT_SIZE))
+            .text_size(px(if self.compact {
+                t::TOKEN_XS
+            } else {
+                theme::FONT_SIZE
+            }))
             .child(
                 div()
-                    .h(px(theme::ControlSize::Medium.height()))
+                    .h(px(self.field_height.unwrap_or(if self.compact {
+                        t::TOKEN_COMPONENTS_LAYOUT_TITLE_BAR_HEIGHT - theme::SPACE
+                    } else {
+                        theme::ControlSize::Medium.height()
+                    })))
                     .w_full()
                     .flex()
                     .items_center()
-                    .px(px(t::TOKEN_COMPONENTS_FIELD_PADDING_X))
-                    .py(px(t::TOKEN_COMPONENTS_FIELD_PADDING_Y))
+                    .px(px(if self.compact || self.field_height.is_some() {
+                        t::TOKEN_AION2_SPACING_12
+                    } else {
+                        t::TOKEN_COMPONENTS_FIELD_PADDING_X
+                    }))
+                    .py(px(if self.compact {
+                        theme::SPACE / 2.
+                    } else {
+                        t::TOKEN_COMPONENTS_FIELD_PADDING_Y
+                    }))
                     .rounded(px(theme::RADIUS))
                     .border(px(
                         if self.field.error.is_none() && self.focus_handle.is_focused(_window) {
@@ -985,11 +1019,29 @@ impl Render for TextInput {
                         t::TOKEN_COMPONENTS_FIELD_ERROR
                     } else if self.focus_handle.is_focused(_window) {
                         t::TOKEN_COMPONENTS_COMMON_FOCUS_COLOR
+                    } else if self.compact || self.field_height.is_some() {
+                        t::TOKEN_AION2_PALETTE_BORDER
                     } else {
                         t::TOKEN_COMPONENTS_FIELD_BORDER
                     }))
-                    .bg(rgb(t::TOKEN_COMPONENTS_FIELD_BACKGROUND))
-                    .child(TextElement { input: cx.entity() }),
+                    .bg(rgb(if self.compact || self.field_height.is_some() {
+                        t::TOKEN_AION2_PALETTE_RAISED
+                    } else {
+                        t::TOKEN_COMPONENTS_FIELD_BACKGROUND
+                    }))
+                    .when(self.compact || self.field_height.is_some(), |d| {
+                        d.gap_2().child(super::icons::SearchIcon::new(
+                            px(16.),
+                            px(16.),
+                            rgb(t::TOKEN_AION2_PALETTE_MUTED),
+                        ))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(TextElement { input: cx.entity() }),
+                    ),
             )
             .when_some(self.field.error.clone(), |d, error| {
                 d.child(

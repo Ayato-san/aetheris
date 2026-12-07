@@ -6,25 +6,43 @@ use gpui::{
     AnyElement, App, ElementId, FocusHandle, ListAlignment, ListState, ScrollStrategy,
     UniformListScrollHandle, Window, div, list, prelude::*, px, uniform_list,
 };
-use std::ops::Range;
+use std::{cell::Cell, ops::Range, rc::Rc};
 
+#[derive(Clone)]
 pub(crate) struct VirtualList {
     state: ListState,
     focus: Vec<FocusHandle>,
     gap: f32,
+    height_hint: Option<f32>,
+    hinted_width: Rc<Cell<Option<gpui::Pixels>>>,
 }
 impl VirtualList {
     pub fn new(count: usize, cx: &App) -> Self {
+        Self::with_height_hint(count, None, cx)
+    }
+    /// Estimate off-screen rows instead of constructing them for initial measurement.
+    /// Real heights replace the hint as rows become visible.
+    pub fn with_estimated_height(count: usize, height: f32, cx: &App) -> Self {
+        assert!(height.is_finite() && height > 0.);
+        Self::with_height_hint(count, Some(height), cx)
+    }
+    fn with_height_hint(count: usize, height_hint: Option<f32>, cx: &App) -> Self {
         let state = ListState::new(
             0,
             ListAlignment::Top,
             px(theme::tokens::TOKEN_COMPONENTS_LAYOUT_VIRTUAL_OVERSCAN),
-        )
-        .measure_all();
+        );
+        let state = if height_hint.is_some() {
+            state
+        } else {
+            state.measure_all()
+        };
         let mut this = Self {
             state,
             focus: Vec::new(),
             gap: theme::SPACE * 4.,
+            height_hint,
+            hinted_width: Rc::new(Cell::new(None)),
         };
         this.set_count(count, cx);
         this
@@ -35,6 +53,9 @@ impl VirtualList {
     }
     pub fn remeasure(&self) {
         self.state.remeasure();
+        if let Some(height) = self.height_hint {
+            self.state.clone().with_uniform_item_height(px(height));
+        }
     }
     #[cfg(all(test, feature = "ui-tests"))]
     pub fn state(&self) -> &ListState {
@@ -55,7 +76,7 @@ impl VirtualList {
         } else {
             self.state.splice(count..previous, 0);
         }
-        self.state.remeasure();
+        self.remeasure();
     }
     pub fn element(
         &self,
@@ -64,18 +85,37 @@ impl VirtualList {
     ) -> ScrollContainer {
         let focus = self.focus.clone();
         let gap = self.gap;
+        let state = self.state.clone();
+        let hinted_width = self.hinted_width.clone();
+        let height_hint = self.height_hint;
         ScrollContainer::for_list(
             id,
             self.state.clone(),
-            list(self.state.clone(), move |index, window, cx| {
-                div()
-                    .id(("section", index))
-                    .track_focus(&focus[index])
-                    .pb(px(gap))
-                    .child(render(index, window, cx))
-                    .into_any_element()
-            })
-            .size_full(),
+            div()
+                .size_full()
+                .child(
+                    list(self.state.clone(), move |index, window, cx| {
+                        div()
+                            .id(("section", index))
+                            .track_focus(&focus[index])
+                            .pb(px(gap))
+                            .child(render(index, window, cx))
+                            .into_any_element()
+                    })
+                    .size_full(),
+                )
+                .on_children_prepainted(move |_, window, _| {
+                    if let Some(height) = height_hint {
+                        let width = state.viewport_bounds().size.width;
+                        if hinted_width.replace(Some(width)) != Some(width) {
+                            // GPUI invalidates all size hints on the first layout and
+                            // width changes. Restore estimates after that pass so the
+                            // scrollbar covers unseen rows without rendering them.
+                            state.clone().with_uniform_item_height(px(height));
+                            window.refresh();
+                        }
+                    }
+                }),
         )
         .flex_1()
     }

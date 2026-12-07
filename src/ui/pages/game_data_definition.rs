@@ -2,7 +2,7 @@
 use super::catalogue_card;
 use crate::ui::{
     components::{Slider, VirtualList},
-    theme::{self, tokens as t},
+    theme::{aion2 as theme, tokens as t},
 };
 use aetheris::game_data::debug_browser::display_numbers::{Presentation, number};
 use aetheris::game_data::debug_browser::{CardField, DefinitionCard};
@@ -33,6 +33,9 @@ impl DefinitionPresentation {
             level,
         }
     }
+    pub(crate) fn data(&self) -> &DefinitionCard {
+        &self.data
+    }
     pub fn remeasure(&self) {
         self.viewport.remeasure();
     }
@@ -50,10 +53,9 @@ impl DefinitionPresentation {
                     .items_center()
                     .gap(px(12.))
                     .w_full()
-                    .px(px(16.))
                     .pb(px(12.))
                     .when(index == 0, |el| {
-                        el.pt(px(16.)).child(card(
+                        el.child(card(
                             &data,
                             icon.as_ref(),
                             english,
@@ -128,6 +130,7 @@ fn card(
                 .child(
                     div()
                         .font_weight(FontWeight::BOLD)
+                        .text_size(px(t::TOKEN_AION2_FONT_SIZE_16))
                         .text_color(rgb(theme::TEXT))
                         .child(plain_text(&name)),
                 )
@@ -199,6 +202,7 @@ fn field_row(field: &CardField, english: bool) -> gpui::Div {
         .items_start()
         .justify_between()
         .gap(px(12.))
+        .py(px(8.))
         .w_full()
         .child(
             div()

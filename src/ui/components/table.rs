@@ -67,6 +67,7 @@ pub(crate) struct SortRequest {
 pub(crate) struct Table {
     columns: Vec<Column>,
     max_height: Option<f32>,
+    player_style: bool,
 }
 impl Table {
     pub fn new(columns: Vec<Column>) -> super::state::Validation<Self> {
@@ -82,7 +83,13 @@ impl Table {
         Ok(Self {
             columns,
             max_height: Some(theme::TABLE_BODY_HEIGHT),
+            player_style: false,
         })
+    }
+    /// Native Data tables use the spacing and palette of Penpot boards 03–23.
+    pub fn aion2(mut self) -> Self {
+        self.player_style = true;
+        self
     }
     pub fn max_height(mut self, height: f32) -> super::state::Validation<Self> {
         if !height.is_finite() || height <= 0. {
@@ -112,14 +119,22 @@ impl Table {
         on_sort: impl Fn(SortRequest, &mut Window, &mut App) + 'static,
     ) -> Div {
         let callback = Rc::new(on_sort);
-        self.row(
+        self.styled_row(
             self.columns
                 .iter()
                 .map(|column| {
                     if !column.sortable {
                         return div()
-                            .text_size(px(t::TOKEN_XS))
-                            .text_color(rgb(theme::TEXT_MUTED))
+                            .text_size(px(if self.player_style {
+                                t::TOKEN_AION2_FONT_SIZE_13
+                            } else {
+                                t::TOKEN_XS
+                            }))
+                            .text_color(rgb(if self.player_style {
+                                theme::aion2::TEXT
+                            } else {
+                                theme::TEXT_MUTED
+                            }))
                             .child(column.title.clone())
                             .into_any_element();
                     }
@@ -166,20 +181,41 @@ impl Table {
                     .into_any_element()
                 })
                 .collect(),
+            true,
         )
+        .when(self.player_style, |d| d.bg(rgb(theme::aion2::PANEL_MUTED)))
     }
     pub fn row(&self, cells: Vec<AnyElement>) -> Div {
+        self.styled_row(cells, false)
+    }
+    fn styled_row(&self, cells: Vec<AnyElement>, header: bool) -> Div {
         div()
             .flex()
             .flex_shrink_0()
             .border_b_1()
-            .border_color(rgb(t::TOKEN_COMPONENTS_TABLE_BORDER))
+            .border_color(rgb(if self.player_style {
+                theme::aion2::BORDER
+            } else {
+                t::TOKEN_COMPONENTS_TABLE_BORDER
+            }))
             .font_family(theme::FONT_FAMILY)
-            .text_size(px(t::TOKEN_XS))
+            .text_size(px(if self.player_style {
+                t::TOKEN_AION2_FONT_SIZE_13
+            } else {
+                t::TOKEN_XS
+            }))
             .line_height(px(theme::controls::LINE_HEIGHT))
             .font_weight(gpui::FontWeight(t::TOKEN_FONT_MEDIUM))
-            .text_color(rgb(theme::TEXT_MUTED))
-            .min_h(px(t::TOKEN_COMPONENTS_TABLE_ROW_HEIGHT))
+            .text_color(rgb(if self.player_style {
+                theme::aion2::TEXT
+            } else {
+                theme::TEXT_MUTED
+            }))
+            .min_h(px(if self.player_style {
+                if header { 32. } else { 46. }
+            } else {
+                t::TOKEN_COMPONENTS_TABLE_ROW_HEIGHT
+            }))
             .min_w(px(self.minimum_width()))
             .children(
                 self.columns
@@ -188,8 +224,12 @@ impl Table {
                     .filter(|(column, _)| !column.hidden)
                     .map(|(column, cell)| {
                         div()
-                            .px(px(t::TOKEN_COMPONENTS_TABLE_CELL_PADDING * 2.))
-                            .py_0()
+                            .px(px(if self.player_style {
+                                12.
+                            } else {
+                                t::TOKEN_COMPONENTS_TABLE_CELL_PADDING * 2.
+                            }))
+                            .py(px(if self.player_style && !header { 8. } else { 0. }))
                             .when(matches!(column.width, ColumnWidth::Flexible { .. }), |d| {
                                 d.flex_1()
                             })
@@ -215,12 +255,26 @@ impl Table {
         rows: Vec<AnyElement>,
         status: Option<AnyElement>,
     ) -> Stateful<Div> {
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(t::TOKEN_COMPONENTS_TABLE_BODY_GAP))
-            .children(rows)
-            .when_some(status, |d, s| d.child(s));
+        let body = div().flex().flex_col().gap(px(if self.player_style {
+            0.
+        } else {
+            t::TOKEN_COMPONENTS_TABLE_BODY_GAP
+        }));
+        let body = if self.player_style {
+            body.children(rows.into_iter().enumerate().map(|(i, row)| {
+                div()
+                    .flex_shrink_0()
+                    .bg(rgb(if i % 2 == 0 {
+                        theme::aion2::PANEL_MUTED
+                    } else {
+                        theme::aion2::PANEL
+                    }))
+                    .child(row)
+            }))
+        } else {
+            body.children(rows)
+        };
+        let body = body.when_some(status, |d, s| d.child(s));
         let body = match self.max_height {
             Some(height) => ScrollContainer::new("table-body", body)
                 .max_h(px(height))
@@ -229,16 +283,28 @@ impl Table {
         };
         div()
             .id(id)
-            .bg(rgb(t::TOKEN_COMPONENTS_TABLE_BACKGROUND))
+            .bg(rgb(if self.player_style {
+                theme::aion2::PANEL
+            } else {
+                t::TOKEN_COMPONENTS_TABLE_BACKGROUND
+            }))
             .border_1()
-            .border_color(rgb(t::TOKEN_COMPONENTS_TABLE_BORDER))
+            .border_color(rgb(if self.player_style {
+                theme::aion2::BORDER
+            } else {
+                t::TOKEN_COMPONENTS_TABLE_BORDER
+            }))
             .rounded(px(theme::RADIUS))
             .overflow_x_scroll()
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(t::TOKEN_COMPONENTS_TABLE_HEADER_GAP))
+                    .gap(px(if self.player_style {
+                        0.
+                    } else {
+                        t::TOKEN_COMPONENTS_TABLE_HEADER_GAP
+                    }))
                     .min_w(px(self.minimum_width()))
                     .when_some(header, |d, h| d.child(h))
                     .child(body),

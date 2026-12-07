@@ -6,14 +6,46 @@ pub(crate) use house::HouseIcon;
 pub(crate) use settings::SettingsIcon;
 mod clock_rotate_left;
 pub(crate) use clock_rotate_left::ClockRotateLeftIcon;
-#[cfg(debug_assertions)]
 mod layer_group;
-#[cfg(debug_assertions)]
 pub(crate) use layer_group::LayerGroupIcon;
-#[cfg(debug_assertions)]
-mod package_x;
-#[cfg(debug_assertions)]
-pub(crate) use package_x::PackageX;
+mod equipments;
+pub(crate) use equipments::EquipmentsIcon;
+mod armor;
+pub(crate) use armor::ArmorIcon;
+mod search;
+pub(crate) use search::SearchIcon;
+mod recipes;
+pub(crate) use recipes::RecipesIcon;
+mod quests;
+pub(crate) use quests::QuestsIcon;
+mod achievements;
+pub(crate) use achievements::AchievementsIcon;
+mod regions;
+pub(crate) use regions::RegionsIcon;
+mod dungeons;
+pub(crate) use dungeons::DungeonsIcon;
+mod abysses_supply_requests;
+pub(crate) use abysses_supply_requests::AbyssesSupplyRequestsIcon;
+mod titles;
+pub(crate) use titles::TitlesIcon;
+mod daeva_pass;
+pub(crate) use daeva_pass::DaevaPassIcon;
+mod npcs;
+pub(crate) use npcs::NpcsIcon;
+mod wings;
+pub(crate) use wings::WingsIcon;
+mod skills;
+pub(crate) use skills::SkillsIcon;
+mod status_effect;
+pub(crate) use status_effect::StatusEffectIcon;
+mod tables;
+pub(crate) use tables::TablesIcon;
+mod cloud_download;
+pub(crate) use cloud_download::CloudDownload;
+mod pets;
+pub(crate) use pets::PetsIcon;
+mod daevanion_nodes;
+pub(crate) use daevanion_nodes::DaevanionNodesIcon;
 
 mod cross;
 mod square;

@@ -32,6 +32,11 @@ pub(crate) fn render(
                 },
             )),
         )
+        .child(section_label("DONNÉES DU JEU"))
+        .child(
+            nav_item("nav-game-data", "Data", current_page == Page::GameData)
+                .on_click(cx.listener(|app, _, _, cx| app.navigate(Page::GameData, cx))),
+        )
         .child(section_label("ENREGISTREMENT"))
         .child(
             nav_item(
@@ -40,14 +45,6 @@ pub(crate) fn render(
                 current_page == Page::CombatHistory,
             )
             .on_click(cx.listener(|app, _, _, cx| app.navigate(Page::CombatHistory, cx))),
-        )
-        .child(
-            nav_item(
-                "nav-game-data",
-                "Données du jeu",
-                current_page == Page::GameData,
-            )
-            .on_click(cx.listener(|app, _, _, cx| app.navigate(Page::GameData, cx))),
         )
         .child(section_label("OPTIMISATION"))
         .child(
@@ -68,15 +65,6 @@ pub(crate) fn render(
             current_page == Page::CombatDebug,
         )
         .on_click(cx.listener(|app, _, _, cx| app.navigate(Page::CombatDebug, cx))),
-    );
-    #[cfg(debug_assertions)]
-    let sidebar = sidebar.child(
-        nav_item(
-            "nav-game-data-debug",
-            "Database",
-            current_page == Page::GameDataDebug,
-        )
-        .on_click(cx.listener(|app, _, _, cx| app.navigate(Page::GameDataDebug, cx))),
     );
     #[cfg(debug_assertions)]
     let sidebar = sidebar.child(
@@ -186,11 +174,12 @@ fn nav_item(id: &'static str, label: &'static str, active: bool) -> gpui::Statef
             super::components::icons::ClockRotateLeftIcon::new(px(16.), px(16.), rgb(TEXT))
                 .into_any_element()
         }
-        #[cfg(debug_assertions)]
-        "nav-game-data-debug" => {
-            super::components::icons::LayerGroupIcon::new(px(16.), px(16.), rgb(TEXT))
-                .into_any_element()
-        }
+        "nav-game-data" => super::components::icons::LayerGroupIcon::new(
+            px(16.),
+            px(16.),
+            rgb(if active { ACCENT } else { TEXT }),
+        )
+        .into_any_element(),
         "nav-home" => HouseIcon::new(px(16.0), px(16.0), rgb(TEXT)).into_any_element(),
         "nav-engine-ini" => SettingsIcon::new(px(16.0), px(16.0), rgb(TEXT)).into_any_element(),
         _ => CodeIcon::new(px(16.0), px(16.0), rgb(TEXT)).into_any_element(),
