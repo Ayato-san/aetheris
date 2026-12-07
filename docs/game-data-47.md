@@ -348,3 +348,81 @@ d'écraser leur fichier `schemas.json`. Le build Windows debug a réussi et a
 été déplacé vers `~/projects/aetheris/target/windows/debug` avec la commande
 prescrite. L'exécutable livré contient le nouveau contrat et le sélecteur
 `GLOBAL_QA_LIVECOPY`.
+
+
+## Comparaison externe Questlog — 7 décembre 2026
+
+Le propriétaire a fourni dans `base-doc/` sept réponses JSON de l’API Questlog :
+cinq pages d’objets, une page de compétences et une page de recettes.
+La comparaison utilise en lecture seule le catalogue `27137957/global` issu
+du test réel précédent. Elle rapproche les identifiants numériques, sans
+rapprochement approximatif par nom. Les fichiers externes et leurs lignes ne
+sont pas ajoutés au dépôt.
+
+| Contrôle | Résultat |
+| --- | --- |
+| Objets : IDs et noms anglais | 200/200 identifiants uniques présents, noms identiques |
+| Compétences : IDs et noms anglais | 40/40 présents, noms identiques |
+| Recettes : IDs et noms anglais | 40/40 présents, noms identiques |
+| Ingrédients des recettes : ID et quantité, sans dépendre de l’ordre | 40/40 listes identiques, 191 lignes au total |
+| Noms anglais des ingrédients | 191/191 identiques, sur 31 objets distincts |
+| Nom de recette présent parmi les résultats locaux | 40/40 |
+| Références d’icônes des compétences | 30/32 identiques ; 8 réponses sans icône ne sont pas comparées |
+
+Pour comparer une référence d’icône, le préfixe Questlog
+`/assets/Game/UI/Resource/Texture/` et le suffixe d’objet après le point sont
+retirés ; la casse et le reste du chemin sont conservés. Deux différences
+subsistent :
+
+| ID | Nom anglais | Questlog | Champ `SkillIcon` extrait et catalogue Aetheris |
+| --- | --- | --- | --- |
+| 11250000 | Zikel’s Blessing | `Skill/ICON_GL_SKILL_040` | `Skill/ICON_GL_SKILL_024` |
+| 11400000 | Lunge Stance | `Skill/ICON_GL_SKILL_024` | `Skill/ICON_GL_SKILL_040` |
+
+Les valeurs locales sont également présentes dans le probe de la table `Skill`
+du build 27056241, dont les payloads communs sont identiques au build 27137957.
+Ce contrôle vérifie la cohérence interne, sans constituer une troisième source
+indépendante. L’inversion n’est pas attribuée à une erreur de Questlog ou du
+client faute de provenance/version externe vérifiée ; aucune correction des
+valeurs extraites n’est appliquée.
+
+### Portée de cette preuve
+
+Ces réponses apportent une corroboration externe concrète des IDs, noms anglais
+et relations ingrédients/quantités. Elles ne contiennent ni build Steam, ni
+AppVersion, ni distribution, ni version du lecteur ou mapping de Questlog.
+`createdAt` est un champ par entrée : il ne prouve pas le build source.
+La provenance Questlog est déclarée par le propriétaire ; aucune requête réseau
+n’est nécessaire à cette comparaison et aucune provenance technique indépendante
+de leur pipeline n’est établie par ces JSON.
+
+Il ne s’agit pas d’une comparaison des octets déchiffrés de #41. Les réponses
+ne couvrent pas les layouts adaptés `BMShopGoods`/`InputEvent`, les localisations
+françaises, toutes les colonnes ni toutes les familles. Les catégories et grades
+externes n’ont pas été assimilés aux enums internes sans établir leur
+correspondance. Le résultat enrichit #42/#47 mais ne suffit pas à lui seul à
+valider intégralement ces issues ou à lever la comparaison de lecture de #41.
+
+### Empreintes des réponses comparées
+
+| Fichier | SHA-256 |
+| --- | --- |
+| `item.list.customization-page1.json` | `69b78c5a954f55aa354f67643e9989412c2342dcebfbcfd273a7f561d3864e9e` |
+| `item.list.customization-page2.json` | `732c158a988edef81fb1fa987e00a1f2793a5850f8d0ac1dcd2522528597da6d` |
+| `item.list.customization-page3.json` | `5ae083c4ff9ce28a12e30505ecfcf4134775c7d23bd0d315141927da4d8cee67` |
+| `item.list.customization-page4.json` | `98212cba794f792b7e10765c460d6552719d653bb7efededb841229d4ff8abcc` |
+| `item.list.customization-page5.json` | `2c5274f8dae2d88968706038934ee534685cdea640327e870bb2486e6ee18c20` |
+| `recipe.list.customization-page1.json` | `2a4d67487c928ec106d74a19be897b48ad139470078c62e73c07b37f5fbef05e` |
+| `skill.list.customization-page1.json` | `e71d3afd3d94fecc53f49fb7d55d930783a3221e03d5d88f14a2d5915de979e7` |
+
+
+## Acceptation des données — 7 décembre 2026
+
+Le propriétaire confirme que l’extraction fonctionne sur son PC de jeu et
+demande de considérer les données extraites comme correctes pour cette recette.
+Cette acceptation utilisateur est retenue pour le client testé ; elle n’est
+pas présentée comme une comparaison byte-à-byte avec un autre lecteur.
+Les concordances et les deux différences d’icônes Questlog restent documentées
+ci-dessus. La comparaison indépendante des octets n’est plus un préalable
+imposé à cette acceptation ; les preuves effectivement obtenues restent
+identifiées comme telles.
