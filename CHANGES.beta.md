@@ -13,6 +13,11 @@
 
 ### Fixes
 
+- Données du jeu : les sélections manuelles affichent le chemin pendant sa
+  validation, puis le résultat ou l’erreur près du sélecteur. Une annulation
+  conserve le choix précédent ; la détection automatique ne remplace plus
+  une sélection en attente. L’extraction reste soumise au clic explicite.
+
 - Extraction locale : chaque tentative attend le clic sur « Extraire les données ».
   Aucune reprise automatique au démarrage ou après mise à jour des schémas ;
   les vérifications complètes des archives attendent également ce clic.

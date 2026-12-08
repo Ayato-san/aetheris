@@ -4,16 +4,25 @@ use crate::ui::{
     theme::{BORDER, PANEL, TEXT_MUTED, WARNING},
 };
 use aetheris::game_data::{
-    local::{self, Command, Service, Snapshot},
+    local::{self, Command, SelectionKind, SelectionState, Service, Snapshot},
     reader::Phase,
 };
 use gpui::{Context, PathPromptOptions, Render, Window, div, prelude::*, rgb};
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
+
+struct SelectionNotice {
+    kind: SelectionKind,
+    message: String,
+    error: bool,
+}
 
 pub(crate) struct GameDataPage {
     service: Option<Service>,
     pub(crate) state: Snapshot,
     progress_elapsed_seconds: u64,
+    picking: bool,
+    awaiting: Option<(SelectionKind, PathBuf)>,
+    notice: Option<SelectionNotice>,
 }
 impl GameDataPage {
     pub(crate) fn new(cx: &mut Context<Self>) -> Self {
@@ -47,6 +56,7 @@ impl GameDataPage {
                             if next.revision != page.state.revision
                                 || elapsed != page.progress_elapsed_seconds
                             {
+                                page.selection_update(&next);
                                 page.state = next;
                                 page.progress_elapsed_seconds = elapsed;
                                 cx.notify();
@@ -64,6 +74,9 @@ impl GameDataPage {
             service,
             state,
             progress_elapsed_seconds: 0,
+            picking: false,
+            awaiting: None,
+            notice: None,
         }
     }
     pub(crate) fn service(&self) -> Option<Service> {
@@ -74,30 +87,122 @@ impl GameDataPage {
             s.send(command);
         }
     }
-    fn choose(&mut self, kind: u8, cx: &mut Context<Self>) {
+    fn selection_update(&mut self, snapshot: &Snapshot) {
+        let Some((kind, path)) = &self.awaiting else {
+            return;
+        };
+        let Some(feedback) = &snapshot.selection else {
+            return;
+        };
+        if *kind != feedback.kind || *path != feedback.path {
+            return;
+        }
+        let (message, error) = match &feedback.state {
+            SelectionState::Validating => return,
+            SelectionState::Applied(path) => {
+                (format!("Sélection confirmée : {}", path.display()), false)
+            }
+            SelectionState::Failed(error) => (
+                format!("Sélection impossible pour {} : {error}", path.display()),
+                true,
+            ),
+            SelectionState::Cancelled => (
+                "Validation annulée ; la sélection précédente est conservée.".into(),
+                false,
+            ),
+        };
+        self.notice = Some(SelectionNotice {
+            kind: *kind,
+            message,
+            error,
+        });
+        self.awaiting = None;
+    }
+    fn finish_choice(&mut self, kind: SelectionKind, result: Result<Option<Vec<PathBuf>>, String>) {
+        self.picking = false;
+        let path = match result {
+            Ok(None) => {
+                self.notice = Some(SelectionNotice {
+                    kind,
+                    message: "Sélection annulée ; la sélection précédente est conservée.".into(),
+                    error: false,
+                });
+                return;
+            }
+            Ok(Some(paths)) if paths.len() == 1 => paths.into_iter().next().unwrap(),
+            Ok(Some(_)) => {
+                self.notice = Some(SelectionNotice {
+                    kind,
+                    message: "Le dialogue doit renvoyer un seul chemin. Réessayez.".into(),
+                    error: true,
+                });
+                return;
+            }
+            Err(error) => {
+                self.notice = Some(SelectionNotice {
+                    kind,
+                    message: format!("Dialogue de sélection impossible : {error}"),
+                    error: true,
+                });
+                return;
+            }
+        };
+        self.notice = Some(SelectionNotice {
+            kind,
+            message: format!("Vérification en cours : {}", path.display()),
+            error: false,
+        });
+        let command = match kind {
+            SelectionKind::Installation => Command::Add(path.clone()),
+            SelectionKind::Manifest => Command::Manifest(path.clone()),
+        };
+        let sent = self
+            .service
+            .as_ref()
+            .ok_or_else(|| {
+                "Le gestionnaire de données est indisponible. Relancez Aetheris.".to_owned()
+            })
+            .and_then(|service| service.try_send(command).map_err(|error| error.to_string()));
+        match sent {
+            Ok(()) => self.awaiting = Some((kind, path)),
+            Err(error) => {
+                self.notice = Some(SelectionNotice {
+                    kind,
+                    message: format!("Sélection impossible pour {} : {error}", path.display()),
+                    error: true,
+                })
+            }
+        }
+    }
+    fn choose(&mut self, kind: SelectionKind, cx: &mut Context<Self>) {
+        if self.picking || self.awaiting.is_some() {
+            return;
+        }
+        self.picking = true;
         let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: kind == 1,
-            directories: kind != 1,
+            files: kind == SelectionKind::Manifest,
+            directories: kind == SelectionKind::Installation,
             multiple: false,
             prompt: Some(
                 match kind {
-                    1 => "Choisir le manifeste Steam appmanifest_3393110.acf",
-                    _ => "Choisir le dossier AION2 contenant AION2\\Content\\Paks",
+                    SelectionKind::Manifest => "Sélectionner le manifeste",
+                    SelectionKind::Installation => "Sélectionner le dossier",
                 }
                 .into(),
             ),
         });
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(mut paths))) = receiver.await
-                && let Some(path) = paths.pop()
-            {
-                let _ = this.update(cx, |page, _| {
-                    page.send(match kind {
-                        1 => Command::Manifest(path),
-                        _ => Command::Add(path),
-                    })
-                });
-            }
+            let result = match receiver.await {
+                Ok(result) => result.map_err(|error| error.to_string()),
+                Err(error) => Err(format!("Le dialogue n’a pas renvoyé de résultat : {error}")),
+            };
+            // A dropped page has no view left to notify; dialog/service errors
+            // are handled by finish_choice while the page is alive.
+            let _ = this.update(cx, |page, cx| {
+                page.finish_choice(kind, result);
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -116,7 +221,8 @@ impl Render for GameDataPage {
             .child(div().text_sm().text_color(rgb(TEXT_MUTED)).child("Dans Steam : AION2 → Propriétés → Fichiers installés → Parcourir. Sélectionnez le dossier ouvert, par exemple …\\steamapps\\common\\AION2. Il doit contenir AION2\\Content\\Paks ou Content\\Paks."))
             .child(div().flex().flex_wrap().gap_2()
                 .child(Button::new("catalogue-discover","Rechercher les installations").element().on_click(cx.listener(|p,_,_,_|p.send(Command::Discover))))
-                .child(Button::new("catalogue-add","Choisir le dossier d’installation…").element().on_click(cx.listener(|p,_,_,cx|p.choose(0,cx)))))
+                .child(Button::new("catalogue-add","Choisir le dossier d’installation…").disabled(self.picking || self.awaiting.is_some()).element().on_click(cx.listener(|p,_,_,cx|p.choose(SelectionKind::Installation,cx)))))
+            .when_some(self.notice.as_ref().filter(|n|n.kind==SelectionKind::Installation),|d,n|d.child(div().text_sm().text_color(rgb(if n.error {WARNING}else{TEXT_MUTED})).child(n.message.clone())))
             .children(s.installations.iter().map(|i| {
                 let id=i.id.clone();
                 Button::new(format!("installation-{}",i.id),format!("{}{} · {}",if s.selected.as_ref()==Some(&i.id){"✓ "}else{""},i.root.display(),i.client.as_ref().map(|c|format!("{} / {}",c.version,c.region)).unwrap_or_else(||"Client à identifier".into())))
@@ -127,9 +233,10 @@ impl Render for GameDataPage {
                 .child(div().text_sm().text_color(rgb(TEXT_MUTED)).child("Le manifeste est recherché automatiquement pour une installation Steam. Pour un dossier copié, sélectionnez appmanifest_3393110.acf : il se trouve dans le dossier steamapps de la bibliothèque Steam d’origine."))
                 .child(div().text_sm().child(selected.and_then(|i|i.manifest.as_ref()).map(|p|format!("Manifeste sélectionné : {}",p.display())).unwrap_or_else(||"Manifeste Steam : recherche automatique lors de l’extraction.".into())))
                 .child(div().text_sm().text_color(rgb(TEXT_MUTED)).child("Aetheris fournit automatiquement les éléments de lecture du build pris en charge. Aucun fichier JSON de configuration n’est à créer ou à sélectionner."))
+                .when_some(self.notice.as_ref().filter(|n|n.kind==SelectionKind::Manifest),|d,n|d.child(div().text_sm().text_color(rgb(if n.error {WARNING}else{TEXT_MUTED})).child(n.message.clone())))
                 .child(div().flex().flex_wrap().gap_2()
-                .child(Button::new("catalogue-manifest","Choisir le manifeste Steam (.acf)…").element().on_click(cx.listener(|p,_,_,cx|p.choose(1,cx))))
-                .child(Button::new("catalogue-accept","Extraire les données").disabled(s.busy).element().on_click(cx.listener(|p,_,_,_|p.send(Command::Accept))))
+                .child(Button::new("catalogue-manifest","Choisir le manifeste Steam (.acf)…").disabled(self.picking || self.awaiting.is_some()).element().on_click(cx.listener(|p,_,_,cx|p.choose(SelectionKind::Manifest,cx))))
+                .child(Button::new("catalogue-accept","Extraire les données").disabled(s.busy || self.picking || self.awaiting.is_some()).element().on_click(cx.listener(|p,_,_,_|p.send(Command::Accept))))
                 .child(Button::new("catalogue-defer","Plus tard").element().on_click(cx.listener(|p,_,_,_|p.send(Command::Defer))))
                 .child(Button::new("catalogue-cancel","Annuler le traitement").disabled(!s.busy).element().on_click(cx.listener(|p,_,_,_|p.send(Command::Cancel))))))
             .child(div().p_4().rounded_md().bg(rgb(PANEL)).border_1().border_color(rgb(BORDER)).flex().flex_col().gap_2()
@@ -188,3 +295,7 @@ fn progress_detail(detail: &str) -> &str {
         _ => detail,
     }
 }
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "game_data_selection_tests.rs"]
+mod selection_tests;

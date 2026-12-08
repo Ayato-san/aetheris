@@ -184,9 +184,29 @@ pub struct InstallationView {
     pub manifest: Option<PathBuf>,
     pub current: bool,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectionKind {
+    Installation,
+    Manifest,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SelectionState {
+    Validating,
+    Applied(PathBuf),
+    Failed(String),
+    Cancelled,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SelectionFeedback {
+    pub kind: SelectionKind,
+    pub path: PathBuf,
+    pub state: SelectionState,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub revision: u64,
+    pub selection: Option<SelectionFeedback>,
     pub installations: Vec<InstallationView>,
     pub selected: Option<String>,
     pub active: Option<Catalogue>,

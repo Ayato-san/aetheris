@@ -650,3 +650,71 @@ vérification concerne les anciennes empreintes ou les métadonnées modifiées.
 Le build Windows debug du lancement explicite a réussi et a remplacé
 `~/projects/aetheris/target/windows/debug` avec la commande prescrite.
 La validation sur le PC de jeu reste à effectuer.
+
+
+### Retour des sélecteurs natifs — 8 décembre 2026
+
+Sur `epic-38`, deux risques ont été reproduits avant correction par des tests
+ciblés : une détection périodique mise en file remplaçait une demande manuelle
+encore en attente, et l’envoi à un coordinateur arrêté échouait sans retour
+visible. Ces reproductions ne prouvent pas la cause du symptôme Windows signalé
+(dialogue validé mais choix apparemment ignoré).
+
+La page traite désormais séparément erreur native, canal du dialogue interrompu,
+annulation et sélection vide/incohérente. Elle affiche immédiatement le chemin
+soumis, puis un résultat associé au type et au chemin de cette demande.
+Une révision quelconque du service ou la fin d’une autre tâche ne valent pas
+confirmation. Un service arrêté ou indisponible est signalé près du sélecteur.
+Le chemin précédent reste affiché dans les données confirmées pendant la
+validation et après un rejet ou une annulation.
+
+La validation d’un dossier choisi ne dépend plus de la recherche des autres
+installations. Une détection périodique ne remplace pas une demande manuelle
+en attente. Les erreurs du service sont observables même pour les anciens
+appelants sans résultat de retour ; la page utilise l’envoi avec résultat.
+La confirmation n’est publiée qu’après application et sauvegarde du choix.
+Une nouvelle commande qui annule le contexte retire aussi les sélections
+manuelles encore en file. Aucun de ces parcours ne met une extraction en file.
+
+Dans GPUI Windows, `PathPromptOptions.prompt` définit le libellé du bouton de
+validation du dialogue, pas son titre : il utilise désormais un texte court.
+La source locale examinée est `gpui_windows/src/platform.rs::file_open_dialog`
+à la révision Zed `1f32ec0c`. Cette adaptation n’établit pas à elle seule une
+cause pour le symptôme observé.
+
+Les tests emploient uniquement des dossiers temporaires, des archives factices
+et des manifestes synthétiques. Les données du jeu et les préférences
+personnelles ne sont pas modifiées. Les changements non committés du worktree
+`85bf` ont été lus comme référence ; ses fichiers n’ont pas été modifiés et
+aucun composant d’interface propre à l’epic #85 n’est intégré.
+
+
+Validation disponible : 373 tests Linux réussis, 23 ignorés pour la suite sans
+interface, puis 29 tests du cycle local réussis après le dernier contrôle des
+résultats obsolètes. Les quatre tests de page GPUI passent sous Linux avec
+un dialogue simulé ; l’exécutable doit être lancé avec le chargeur glibc Nix
+correspondant à sa compilation dans cet environnement (un lancement direct
+chargeait la libc système et s’arrêtait par SIGSEGV avant les tests).
+Clippy passe sur toutes les cibles avec `ui-tests`, sans avertissement.
+Les deux tests de reproduction initiale échouaient avant les corrections et
+passent désormais.
+
+
+Sous Windows, le code final a également exécuté nativement les dix tests ciblés
+du service et les quatre tests de page, tous réussis :
+
+```sh
+cargo test --locked --lib --no-default-features game_data::local::service::tests
+cargo test --locked --features ui-tests --bin aetheris ui::pages::game_data::selection_tests
+```
+
+Les tests GPUI simulent les réponses du dialogue natif ; les erreurs de dialogue
+sont injectées. Aucun vrai dialogue Windows n’a été manipulé pendant cette
+recette. La cause exacte du symptôme rapporté reste donc à confirmer sur le
+poste concerné, malgré la reproduction et la correction des deux défauts
+indépendants ci-dessus.
+
+Le build Windows debug a réussi et a été déplacé vers
+`~/projects/aetheris/target/windows/debug` avec la commande prescrite.
+L’exécutable livré contient le nouveau retour de sélection pour le retest
+du vrai dialogue sur le poste concerné.

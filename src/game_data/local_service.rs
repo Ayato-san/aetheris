@@ -4,7 +4,7 @@ use super::*;
 use crate::game_data::{self, reader::Control};
 use std::{
     collections::VecDeque,
-    fs,
+    fs, io,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -75,6 +75,11 @@ impl Service {
                     state.busy = false;
                     state.failure = Some(Failure { kind: FailureKind::Storage, detail: error.to_string() });
                     state.message = "Gestionnaire de données indisponible ; le reste de l’application reste accessible.".into();
+                    if let Some(selection) = &mut state.selection
+                        && selection.state == SelectionState::Validating
+                    {
+                        selection.state = SelectionState::Failed(error.to_string());
+                    }
                 }
             })?;
         Ok(Self(Arc::new(Inner {
@@ -87,10 +92,38 @@ impl Service {
         self.0.shared.snapshot.lock().unwrap().clone()
     }
     pub fn send(&self, command: Command) {
+        // Legacy fire-and-forget callers still get an observable failure.
+        if let Err(error) = self.try_send(command) {
+            self.report_send_error(&error);
+        }
+    }
+    fn report_send_error(&self, error: &io::Error) {
+        let mut state = self.0.shared.snapshot.lock().unwrap();
+        state.revision += 1;
+        state.busy = false;
+        state.message = error.to_string();
+        state.failure = Some(Failure {
+            kind: FailureKind::Storage,
+            detail: error.to_string(),
+        });
+        if let Some(selection) = &mut state.selection
+            && selection.state == SelectionState::Validating
+        {
+            selection.state = SelectionState::Failed(error.to_string());
+        }
+    }
+    pub fn try_send(&self, command: Command) -> io::Result<()> {
         if let Command::Select(id) = &command
+            && self
+                .0
+                .join
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|j| !j.is_finished())
             && self.0.shared.snapshot.lock().unwrap().selected.as_ref() == Some(id)
         {
-            return;
+            return Ok(());
         }
         if matches!(
             command,
@@ -104,8 +137,34 @@ impl Service {
                 | Command::Stop
         ) {
             self.0.shared.cancel();
+            let mut state = self.0.shared.snapshot.lock().unwrap();
+            let selection = match &command {
+                Command::Add(path) => Some((SelectionKind::Installation, path)),
+                Command::Manifest(path) => Some((SelectionKind::Manifest, path)),
+                _ => None,
+            };
+            if let Some((kind, path)) = selection {
+                state.selection = Some(SelectionFeedback {
+                    kind,
+                    path: path.clone(),
+                    state: SelectionState::Validating,
+                });
+                state.revision += 1;
+            } else if let Some(selection) = &mut state.selection
+                && selection.state == SelectionState::Validating
+            {
+                selection.state = SelectionState::Cancelled;
+                state.revision += 1;
+            }
         }
-        let _ = self.0.tx.send(command);
+        self.0.tx.send(command).map_err(|_| {
+            let error = io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Le gestionnaire de données est arrêté. Relancez Aetheris.",
+            );
+            self.report_send_error(&error);
+            error
+        })
     }
     pub fn set_playing(&self, playing: bool) {
         self.0.shared.playing.store(playing, Ordering::Release);
@@ -140,6 +199,19 @@ enum Task {
     Bootstrap,
 }
 impl Task {
+    fn selection(&self) -> Option<(SelectionKind, &Path)> {
+        match self {
+            Self::Discover {
+                added: Some(path), ..
+            } => Some((SelectionKind::Installation, path)),
+            Self::Profile {
+                path,
+                manifest: true,
+                ..
+            } => Some((SelectionKind::Manifest, path)),
+            _ => None,
+        }
+    }
     fn installation(&self) -> Option<&str> {
         match self {
             Self::Inspect(i)
@@ -186,6 +258,13 @@ fn eligible(
     job_epoch == current_epoch && scope.is_none_or(|id| Some(id) == selected)
 }
 fn enqueue(queue: &mut VecDeque<Task>, task: Task) {
+    if matches!(&task, Task::Discover { added: None, .. })
+        && queue
+            .iter()
+            .any(|t| matches!(t, Task::Discover { added: Some(_), .. }))
+    {
+        return;
+    }
     // Keep at most the newest pending operation of each kind and installation.
     queue.retain(|old| {
         std::mem::discriminant(old) != std::mem::discriminant(&task)
@@ -352,7 +431,7 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                         | Command::Cancel
                 ) {
                     shared.cancel();
-                    queue.retain(|t| !matches!(t, Task::Build { .. }));
+                    queue.retain(|t| !matches!(t, Task::Build { .. }) && t.selection().is_none());
                 }
                 let manifest_selection = matches!(command, Command::Manifest(_));
                 match command {
@@ -399,6 +478,14 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                                     manifest: manifest_selection,
                                 },
                             );
+                        } else {
+                            let error =
+                                "Choisissez d’abord une installation avant son manifeste Steam.";
+                            message = error.into();
+                            if let Some(selection) = &mut shared.snapshot.lock().unwrap().selection
+                            {
+                                selection.state = SelectionState::Failed(error.into());
+                            }
                         }
                     }
                     // The only entry point that queues an extraction. Persisted
@@ -460,6 +547,19 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                 scope.as_deref(),
                 prefs.selected.as_deref(),
             ) {
+                let selection_outcome = finished.task.selection().map(|(kind, path)| {
+                    let state = match &result {
+                        Ok(Output::Discovered {
+                            added: Some(path), ..
+                        })
+                        | Ok(Output::Manifest(path)) => SelectionState::Applied(path.clone()),
+                        Err(error) => SelectionState::Failed(error.to_string()),
+                        _ => {
+                            SelectionState::Failed("La sélection n’a pas pu être appliquée.".into())
+                        }
+                    };
+                    (kind, path.to_path_buf(), state)
+                });
                 let is_manifest = matches!(result, Ok(Output::Manifest(_)));
                 match result {
                     Ok(Output::Bootstrap(cache)) => active = cache,
@@ -490,6 +590,8 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                                 prefs.dismissed = false;
                             }
                             if added.as_ref() == Some(&root) {
+                                i.failure = None;
+                                i.report = None;
                                 prefs.selected = Some(id);
                             }
                         }
@@ -640,6 +742,17 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
                 }
                 invalidate_active(store, &prefs, &mut active)?;
                 save(store, &prefs)?;
+                if let Some((kind, path, outcome)) = selection_outcome {
+                    let mut state = shared.snapshot.lock().unwrap();
+                    if let Some(selection) = &mut state.selection
+                        && finished.epoch == shared.epoch.load(Ordering::Acquire)
+                        && selection.kind == kind
+                        && selection.path == path
+                        && selection.state == SelectionState::Validating
+                    {
+                        selection.state = outcome;
+                    }
+                }
             }
             snapshot(shared, &prefs, &active, false, &message);
         }
@@ -860,7 +973,11 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
             Ok(Output::Bootstrap(None))
         }
         Task::Discover { prefs, added } => {
-            let mut found = disk::discover(&prefs)?;
+            let mut found = if added.is_some() {
+                Vec::new()
+            } else {
+                disk::discover(&prefs)?
+            };
             let added = added.map(|p| disk::installation_root(&p)).transpose()?;
             if let Some(root) = &added {
                 let storage = store.canonicalize()?;
@@ -1354,6 +1471,168 @@ mod tests {
         );
         service.stop_and_join();
         let _ = fs::remove_dir_all(root);
+    }
+    #[test]
+    fn background_discovery_does_not_replace_a_pending_manual_selection() {
+        let mut queue = VecDeque::new();
+        enqueue(
+            &mut queue,
+            Task::Discover {
+                prefs: Preferences::default(),
+                added: Some(PathBuf::from("manual-client")),
+            },
+        );
+        enqueue(
+            &mut queue,
+            Task::Discover {
+                prefs: Preferences::default(),
+                added: None,
+            },
+        );
+        assert!(queue.iter().any(|task| matches!(task,Task::Discover {added:Some(path),..} if path == Path::new("manual-client"))));
+    }
+    #[test]
+    fn sending_to_a_stopped_service_reports_the_error() {
+        let root = std::env::temp_dir().join(format!(
+            "aetheris-stopped-selection-{}",
+            disk::random().unwrap()
+        ));
+        let service = Service::start(root.join("game-data")).unwrap();
+        service.stop_and_join();
+        service.send(Command::Add(PathBuf::from("unused-selection")));
+        assert!(service.snapshot().failure.is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn manual_paths_are_acknowledged_during_discovery_and_invalid_choices_preserve_them() {
+        let root =
+            std::env::temp_dir().join(format!("aetheris-manual-paths-{}", disk::random().unwrap()));
+        let client = root.join("client");
+        fs::create_dir_all(client.join("Content/Paks")).unwrap();
+        fs::write(
+            client.join("Content/Paks/test.pak"),
+            b"metadata-only fixture",
+        )
+        .unwrap();
+        let manifest = root.join("appmanifest_3393110.acf");
+        fs::write(&manifest,r#""AppState" {"appid" "3393110" "installdir" "client" "buildid" "26581260" "StateFlags" "4"}"#).unwrap();
+        let store = root.join("app/game-data");
+        let service = Service::start(store.clone()).unwrap();
+        // Submit immediately, without waiting for automatic discovery to finish.
+        service
+            .try_send(Command::Add(client.join("Content/Paks")))
+            .unwrap();
+        let chosen = wait(&service, |s| {
+            matches!(
+                &s.selection,
+                Some(SelectionFeedback {
+                    state: SelectionState::Applied(_),
+                    ..
+                })
+            )
+        });
+        let id = chosen.selected.unwrap();
+        assert_eq!(
+            chosen
+                .installations
+                .iter()
+                .find(|i| i.id == id)
+                .unwrap()
+                .root,
+            client.canonicalize().unwrap()
+        );
+        service
+            .try_send(Command::Manifest(manifest.clone()))
+            .unwrap();
+        let selected = wait(&service, |s| {
+            matches!(
+                &s.selection,
+                Some(SelectionFeedback {
+                    kind: SelectionKind::Manifest,
+                    state: SelectionState::Applied(_),
+                    ..
+                })
+            )
+        });
+        assert_eq!(
+            selected
+                .installations
+                .iter()
+                .find(|i| i.id == id)
+                .unwrap()
+                .manifest,
+            Some(manifest.canonicalize().unwrap())
+        );
+        let invalid = root.join("wrong.json");
+        fs::write(&invalid, b"{}").unwrap();
+        service
+            .try_send(Command::Manifest(invalid.clone()))
+            .unwrap();
+        wait(
+            &service,
+            |s| matches!(&s.selection,Some(SelectionFeedback {path,state:SelectionState::Failed(_),..}) if *path==invalid),
+        );
+        service
+            .try_send(Command::Add(root.join("missing-client")))
+            .unwrap();
+        let rejected = wait(&service, |s| {
+            matches!(
+                &s.selection,
+                Some(SelectionFeedback {
+                    kind: SelectionKind::Installation,
+                    state: SelectionState::Failed(_),
+                    ..
+                })
+            )
+        });
+        assert_eq!(rejected.selected.as_deref(), Some(id.as_str()));
+        let previous = rejected.installations.iter().find(|i| i.id == id).unwrap();
+        assert_eq!(previous.root, client.canonicalize().unwrap());
+        assert_eq!(previous.manifest, Some(manifest.canonicalize().unwrap()));
+        service.try_send(Command::Add(client)).unwrap();
+        let restored = wait(&service, |s| {
+            matches!(
+                &s.selection,
+                Some(SelectionFeedback {
+                    kind: SelectionKind::Installation,
+                    state: SelectionState::Applied(_),
+                    ..
+                })
+            )
+        });
+        assert!(restored.failure.is_none());
+        assert!(!store.join("work").exists());
+        assert!(
+            restored
+                .installations
+                .iter()
+                .all(|i| i.consent == Consent::Offered)
+        );
+        service.stop_and_join();
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn manifest_without_installation_returns_a_selection_error() {
+        let root = std::env::temp_dir().join(format!(
+            "aetheris-missing-selection-{}",
+            disk::random().unwrap()
+        ));
+        let service = Service::start(root.join("game-data")).unwrap();
+        service
+            .try_send(Command::Manifest(root.join("not-read.acf")))
+            .unwrap();
+        let result = wait(&service, |s| {
+            matches!(
+                &s.selection,
+                Some(SelectionFeedback {
+                    state: SelectionState::Failed(_),
+                    ..
+                })
+            )
+        });
+        assert!(result.selected.is_none());
+        service.stop_and_join();
+        fs::remove_dir_all(root).unwrap();
     }
     fn wait(service: &Service, predicate: impl Fn(&Snapshot) -> bool) -> Snapshot {
         let until = Instant::now() + Duration::from_secs(15);
