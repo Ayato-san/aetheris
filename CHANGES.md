@@ -86,6 +86,11 @@
 
 ### Fixes
 
+- Historique des combats : les variantes regroupées conservent uniquement les
+  identifiants réellement observés dans la fenêtre sélectionnée, même sans
+  catalogue. Les avertissements de catalogue sont actualisés après une nouvelle
+  résolution sans effacer les limites du décodage de la capture.
+
 - Données du jeu : les erreurs de démarrage conservent leur cause et le chemin
   concerné. Une nouvelle sélection ou recherche peut retenter l’initialisation
   sans relancer Aetheris. L’extraction reste intégrée à l’application principale.

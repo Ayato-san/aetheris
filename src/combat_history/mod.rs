@@ -73,6 +73,7 @@ pub struct Review {
 #[derive(Clone, Debug)]
 pub struct CaptureAnalysis {
     names: Option<catalogue::Names>,
+    catalogue_limitation: Option<String>,
     pub capture_name: String,
     pub fingerprint: String,
     pub entities: Vec<Entity>,
@@ -333,16 +334,16 @@ impl CaptureAnalysis {
                 let index = participant.skills.iter().position(|s| {
                     s.skill_ids.contains(&event.skill)
                         || (resolved.is_some() && s.catalogue_skill_id == Some(group))
-                        || (self.names.is_none() && group != 0 && s.skill_ids.contains(&group))
+                        || (self.names.is_none()
+                            && group != 0
+                            && s.skill_ids
+                                .first()
+                                .is_some_and(|id| decoder::skill_name(*id).0 == group))
                 });
                 let index = index.unwrap_or_else(|| {
                     participant.skills.push(SkillTotal {
                         catalogue_skill_id: resolved.map(|_| group),
-                        skill_ids: if self.names.is_none() && group == 17730001 {
-                            vec![17730001, 17730002]
-                        } else {
-                            vec![event.skill]
-                        },
+                        skill_ids: vec![event.skill],
                         label: resolved
                             .map(|n| n.text.clone())
                             .or_else(|| label.map(str::to_string))

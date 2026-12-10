@@ -98,7 +98,7 @@ impl Registry {
 }
 
 pub(super) fn decode(rows: &[AnalysisRow], origin: i128) -> CaptureAnalysis {
-    let mut result = CaptureAnalysis { names: None, capture_name: String::new(), fingerprint: String::new(), entities: Vec::new(), damage: Vec::new(), review: Vec::new(), duration_ns: 0, limitations: vec!["Interprétations et indicateurs expérimentaux validés sur Zikel uniquement ; validation sur capture réelle de groupe encore nécessaire. Les structures d’identité non reconnues restent non attribuées.".into()] };
+    let mut result = CaptureAnalysis { names: None, catalogue_limitation: None, capture_name: String::new(), fingerprint: String::new(), entities: Vec::new(), damage: Vec::new(), review: Vec::new(), duration_ns: 0, limitations: vec!["Interprétations et indicateurs expérimentaux validés sur Zikel uniquement ; validation sur capture réelle de groupe encore nécessaire. Les structures d’identité non reconnues restent non attribuées.".into()] };
     let mut registry = Registry {
         entities: Vec::new(),
         scope: String::new(),

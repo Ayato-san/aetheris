@@ -237,7 +237,7 @@ impl CaptureAnalysis {
         let result = crate::game_data::local::active()
             .and_then(|cache| self.resolve_catalogue(cache.as_ref(), capture_client, locale));
         if let Err(error) = result {
-            self.limitations.push(format!("Noms du catalogue indisponibles : {error}. Les identifiants et les replis restent accessibles."));
+            self.catalogue_error(error.as_ref());
         }
     }
 
@@ -249,7 +249,7 @@ impl CaptureAnalysis {
     ) -> Result<()> {
         self.clear_catalogue_names();
         let Some(catalogue) = catalogue else {
-            self.limitations.push("Aucun catalogue local disponible ; noms de référence ou identifiants réseau conservés.".into());
+            self.set_catalogue_limitation("Aucun catalogue local disponible ; noms de référence ou identifiants réseau conservés.".into());
             return Ok(());
         };
         let references = self.damage.iter().map(|d| (Kind::Skill, d.skill)).chain(
@@ -258,7 +258,13 @@ impl CaptureAnalysis {
                 .filter(|e| e.identity == Identity::Npc)
                 .filter_map(|e| e.npc_code.map(|id| (Kind::Creature, id))),
         );
-        let names = Names::load(catalogue, capture_client, locale, references)?;
+        let names = match Names::load(catalogue, capture_client, locale, references) {
+            Ok(names) => names,
+            Err(error) => {
+                self.catalogue_error(error.as_ref());
+                return Err(error);
+            }
+        };
         for entity in &mut self.entities {
             if entity.identity == Identity::Npc && entity.name.is_none() {
                 entity.catalogue_name = entity
@@ -272,9 +278,31 @@ impl CaptureAnalysis {
     }
 
     fn clear_catalogue_names(&mut self) {
+        self.clear_catalogue_limitation();
         self.names = None;
         for entity in &mut self.entities {
             entity.catalogue_name = None;
         }
+    }
+
+    fn clear_catalogue_limitation(&mut self) {
+        if let Some(previous) = self.catalogue_limitation.take()
+            && let Some(index) = self
+                .limitations
+                .iter()
+                .rposition(|message| *message == previous)
+        {
+            self.limitations.remove(index);
+        }
+    }
+
+    fn set_catalogue_limitation(&mut self, message: String) {
+        self.clear_catalogue_limitation();
+        self.catalogue_limitation = Some(message.clone());
+        self.limitations.push(message);
+    }
+
+    fn catalogue_error(&mut self, error: &dyn std::error::Error) {
+        self.set_catalogue_limitation(format!("Noms du catalogue indisponibles : {error}. Les identifiants et les replis restent accessibles."));
     }
 }

@@ -426,3 +426,108 @@ Les concordances et les deux différences d’icônes Questlog restent document�
 ci-dessus. La comparaison indépendante des octets n’est plus un préalable
 imposé à cette acceptation ; les preuves effectivement obtenues restent
 identifiées comme telles.
+
+## Complément d’intégration combat — 10 décembre 2026
+
+L’acceptation des données par le propriétaire le 7 décembre reste acquise pour
+le client testé. Les vérifications suivantes portent sur l’exploitation de ces
+données dans le combat ; elles ne demandent pas une nouvelle extraction par un
+logiciel externe et n’intègrent aucune fonctionnalité de l’epic #85.
+
+Deux défauts ont été reproduits par des tests en échec avant correction :
+
+- Sans catalogue, un bilan contenant uniquement l’ID `17730001` ou uniquement
+  `17730002` annonçait les deux IDs. Le regroupement de repli utilisait la liste
+  comme clé et y ajoutait un ID non observé. Il conserve désormais uniquement
+  les IDs des événements retenus, indépendamment de leur ordre. Le regroupement
+  et ses totaux restent identiques lorsque les deux variantes sont présentes ;
+  restreindre la fenêtre ne conserve que les IDs effectivement présents dedans.
+- Chaque résolution sans catalogue ajoutait un nouvel avertissement. Une
+  résolution ultérieure réussie pouvait conserver l’avertissement d’absence.
+  L’analyse suit désormais l’avertissement de sa résolution courante : une
+  nouvelle tentative le remplace, et une réussite le retire. Les limites du
+  décodage réseau restent conservées. Un échec de lecture est également
+  consigné lorsque l’appelant utilise directement `resolve_catalogue`.
+
+Le test réel `real_catalogue_resolves_independently_recorded_zikel_ids` accepte
+maintenant `AETHERIS_TEST_BUILD` (valeur historique par défaut : `26581260`) et
+vérifie l’identité attendue contre le manifeste SQLite. Il a été rejoué en
+lecture seule sur les deux catalogues issus des données réelles disponibles :
+
+| Catalogue | Résultat vérifié |
+| --- | --- |
+| `27056241/global` | 14 IDs de compétences, définition NPC `2920652`, noms français/anglais, Fulguration et regroupement du passif |
+| `27137957/global` | Mêmes vérifications avec le contrat du nouveau build |
+
+Dans les deux cas, le bilan conserve exactement **4 807 725 dégâts**, dont
+**369 626 d’invocation**, **258 473** pour le passif et **13 lignes** de
+compétences. Les événements et leurs octets restent identiques au bilan sans
+résolution de catalogue. Les deux différences de noms avec la référence Zikel
+restent explicites : `Noble Aura` et le nom de définition `Bolt MAX`, dont le
+représentant porte `Bolt` / `Fulguration`.
+
+Le test enregistre le bilan dans une base d’historique temporaire, ferme cette
+base, rend le catalogue indisponible pour l’analyse puis rouvre l’historique.
+Le bilan relu est identique, noms, provenance, IDs et événements compris.
+Une résolution avec le catalogue signalé périmé conserve les dégâts et affiche
+l’avertissement de péremption, sans conserver un ancien avertissement d’absence.
+Aucun catalogue actif ni configuration personnelle n’est modifié.
+
+La capture Zikel reste de version inconnue : ces contrôles démontrent la
+résolution de ses IDs dans chaque catalogue testé, sans attribuer artificiellement
+le build du catalogue à la capture. L’avertissement de correspondance non
+vérifiée reste affiché et enregistré.
+
+```sh
+AETHERIS_TEST_CATALOGUE=/chemin/catalogue.sqlite AETHERIS_TEST_BUILD=27137957 cargo test --locked --lib --no-default-features real_catalogue_resolves_independently_recorded_zikel_ids -- --ignored --nocapture
+```
+
+### État des critères
+
+| Critère de #47 | Preuve / limite actuelle |
+| --- | --- |
+| Résolution des identifiants établis | Compétences et NPC contrôlés sur les deux catalogues réels ; espaces de noms et états contrôlés sur fixtures. Aucun événement réseau d’application d’état n’est inventé. |
+| Noms périmés et fonctionnement sans catalogue | Tests réels et synthétiques ; correction des IDs du repli et des avertissements de nouvelle résolution. |
+| Sélection, langues, absences et incompatibilités | Fixtures couvrant français/anglais, langues absentes, distribution incompatible, changement de build et A → B → A. |
+| Parcours sur les données du client réel | Extractions et normalisations documentées ci-dessus ; données acceptées par le propriétaire. |
+| Familles et relations | Contrats et comparaisons documentés ci-dessus, avec leurs exclusions. `NavSignature.dat` et les sources hors contrat ne sont pas déclarés décodés. |
+| Conservation des résultats | Réouverture des bilans enregistrés vérifiée ; tests du stockage et du coordinateur déjà documentés pour le maintien du catalogue précédent. |
+
+La recette manuelle du parcours Windows sur le PC de jeu reste à confirmer avec
+#46, notamment après la correction du démarrage du gestionnaire. Les contrôles
+sur catalogues préparés ne constituent pas une nouvelle extraction complète
+PAK/IoStore ni un test manuel du dialogue Windows. L’issue n’est pas fermée par
+ces seuls contrôles.
+
+Validation du code final : 18 tests ciblés réussis et un test réel ignoré par
+défaut, sous Linux et nativement sous Windows. Ce dernier a ensuite été exécuté
+explicitement avec chacun des deux catalogues réels : les deux passages
+réussissent sur chaque plateforme. Clippy tous targets avec `ui-tests`,
+formatage, changelogs et diff passent également.
+
+Le premier accès SQLite Windows au catalogue directement par le partage WSL
+s’est arrêté sur `database is locked`. Les passages Windows réussis utilisent
+des copies temporaires dans le dossier temporaire Windows, supprimées après les
+tests ; les fichiers sources restent en lecture seule. Ce résultat ne permet
+pas d’attribuer l’ancien arrêt du gestionnaire sur le PC de jeu à ce verrou de
+l’environnement de test.
+
+Le build Windows debug du code final a réussi. Il a été livré dans
+`~/projects/aetheris/target/windows/debug` avec la commande de build et de
+déplacement prescrite. L’exécutable inclut les corrections #47 ainsi que le
+correctif du gestionnaire de démarrage préparé précédemment pour #46.
+
+## Acceptation de la recette combat — 10 décembre 2026
+
+Après communication de la recette manuelle du build debug, le propriétaire
+confirme « c’est bon ». Cette confirmation valide l’affichage des noms, le
+regroupement de Fulguration et du passif, la conservation des dégâts et des IDs
+observés, puis la réouverture du bilan enregistré après redémarrage.
+
+L’acceptation des données réelles du 7 décembre, les contrôles automatisés et
+cette recette manuelle permettent de valider le périmètre de l’issue #47.
+La version exacte de la capture Zikel reste inconnue ; aucun événement réseau
+d’application d’état non établi ni famille hors contrat n’est déclaré validé.
+La recette complète propre à #46 et les mesures de #86 conservent leur suivi.
+Cette acceptation fonctionnelle précède le commit des derniers correctifs ;
+leur intégration à `main` reste distincte de la clôture de la recette.

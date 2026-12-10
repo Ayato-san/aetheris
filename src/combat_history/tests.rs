@@ -29,6 +29,40 @@ pub(super) fn reference() -> CaptureAnalysis {
     decoder::decode(&rows, 0)
 }
 #[test]
+fn fallback_groups_keep_only_observed_ids_in_the_selected_window() {
+    for ids in [
+        vec![17730001],
+        vec![17730002],
+        vec![17730002, 17730001],
+        vec![17730001, 17730002],
+    ] {
+        let mut analysis = group();
+        analysis.damage = ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| Damage {
+                skill: *id,
+                ..hit(1, 10 + index as u64, false)
+            })
+            .collect();
+        let selection = analysis.select(9, 1, 0, 100).unwrap();
+        let report = analysis.report(selection).unwrap();
+        let skills = &report.participants[0].skills;
+        assert_eq!(skills.len(), 1);
+        let mut observed = ids.clone();
+        observed.sort_unstable();
+        assert_eq!(skills[0].skill_ids, observed);
+        assert_eq!(skills[0].totals.damage, ids.len() as u64 * 100);
+        assert!(skills[0].catalogue_skill_id.is_none());
+        assert!(skills[0].name_provenance.contains("Questlog"));
+        let short = analysis
+            .report(analysis.select(9, 1, 0, 10).unwrap())
+            .unwrap();
+        assert_eq!(short.participants[0].skills[0].skill_ids, [ids[0]]);
+        assert_eq!(short.events.len(), 1);
+    }
+}
+#[test]
 fn zikel_matches_all_questlog_lines_and_indicators() {
     let analysis = reference();
     let selection = analysis
@@ -116,6 +150,7 @@ fn hit(source: u64, time_ns: u64, periodic: bool) -> Damage {
 pub(super) fn group() -> CaptureAnalysis {
     CaptureAnalysis {
         names: None,
+        catalogue_limitation: None,
         capture_name: "Controlled multiplayer".into(),
         fingerprint: "test".into(),
         entities: vec![

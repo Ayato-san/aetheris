@@ -249,16 +249,17 @@ fn saved_reports_keep_their_names_when_catalogue_changes_and_old_reports_still_o
 }
 
 #[test]
-#[ignore = "requires AETHERIS_TEST_CATALOGUE from Steam 26581260/global; read-only"]
+#[ignore = "requires AETHERIS_TEST_CATALOGUE and optional AETHERIS_TEST_BUILD (default 26581260), global; read-only"]
 fn real_catalogue_resolves_independently_recorded_zikel_ids() {
     let path = PathBuf::from(std::env::var_os("AETHERIS_TEST_CATALOGUE").unwrap());
+    let fixture = Fixture::new();
     let cache = Catalogue {
         path,
         client: ClientIdentity {
-            version: "26581260".into(),
+            version: std::env::var("AETHERIS_TEST_BUILD").unwrap_or_else(|_| "26581260".into()),
             region: "global".into(),
         },
-        ..Fixture::new().cache()
+        ..fixture.cache()
     };
     let mut analysis = reference();
     let selection = analysis
@@ -338,6 +339,16 @@ fn real_catalogue_resolves_independently_recorded_zikel_ids() {
     assert_eq!(passive.skill_ids, [17730001, 17730002]);
     assert_eq!(passive.totals.damage, 258_473);
     assert_eq!(skills.len(), 13);
+    assert_eq!(report.catalogue.as_ref().unwrap().client, cache.client);
+    assert!(report.catalogue.as_ref().unwrap().capture_client.is_none());
+    assert!(
+        report
+            .catalogue
+            .as_ref()
+            .unwrap()
+            .notice()
+            .contains("correspondance non vérifiée")
+    );
     assert_eq!(
         serde_json::to_value(&report.events).unwrap(),
         serde_json::to_value(&baseline.events).unwrap()
@@ -350,8 +361,35 @@ fn real_catalogue_resolves_independently_recorded_zikel_ids() {
             .sum::<u64>(),
         4_807_725
     );
+    let history_path = fixture.0.join("history.sqlite");
+    let history = storage::History::open(&history_path).unwrap();
+    history.save(&analysis, selection).unwrap();
+    drop(history);
+    analysis.resolve_catalogue(None, None, "fr-FR").unwrap();
+    let history = storage::History::open(&history_path).unwrap();
+    assert_eq!(
+        serde_json::to_value(&history.entries().unwrap()[0].report).unwrap(),
+        serde_json::to_value(&report).unwrap()
+    );
+    drop(history);
+    let stale = Catalogue {
+        stale: true,
+        ..cache.clone()
+    };
+    analysis
+        .resolve_catalogue(Some(&stale), None, "fr-FR")
+        .unwrap();
+    let stale_report = analysis.report(selection).unwrap();
+    assert!(stale_report.catalogue.unwrap().notice().contains("périmés"));
+    assert_eq!(stale_report.participants[0].totals.damage, 4_807_725);
+    assert_eq!(stale_report.limitations, baseline.limitations);
+    assert_eq!(
+        serde_json::to_value(&stale_report.events).unwrap(),
+        serde_json::to_value(&baseline.events).unwrap()
+    );
     eprintln!(
-        "Verified 14 skill IDs and NPC 2920652 against the Zikel/Questlog reference; 4,807,725 damage unchanged."
+        "Verified build {}: 14 skill IDs and NPC 2920652 against the Zikel/Questlog reference; 4,807,725 damage unchanged; saved report survives catalogue unavailability; stale warning preserved. Capture build remains unknown.",
+        cache.client.version
     );
 }
 
@@ -470,6 +508,38 @@ fn ambiguous_missing_cyclic_or_unnamed_representatives_cannot_merge_skills() {
     assert_eq!(names.skill(999).0, 17730001); // explicit transitive chain
 }
 
+#[test]
+fn catalogue_retries_replace_their_warning_and_preserve_capture_limitations() {
+    let f = Fixture::new();
+    let mut analysis = group();
+    analysis
+        .limitations
+        .push("Limite du décodage réseau".into());
+    for _ in 0..2 {
+        analysis.resolve_catalogue(None, None, "fr-FR").unwrap();
+        assert_eq!(analysis.limitations.len(), 2);
+    }
+    let missing = Catalogue {
+        path: f.0.join("missing.sqlite"),
+        ..f.cache()
+    };
+    assert!(
+        analysis
+            .resolve_catalogue(Some(&missing), None, "fr-FR")
+            .is_err()
+    );
+    assert_eq!(analysis.limitations.len(), 2);
+    assert!(analysis.limitations[1].contains("indisponibles"));
+    analysis
+        .resolve_catalogue(Some(&f.cache()), None, "fr-FR")
+        .unwrap();
+    assert_eq!(analysis.limitations, ["Limite du décodage réseau"]);
+    let report = analysis
+        .report(analysis.select(9, 1, 0, 100).unwrap())
+        .unwrap();
+    assert_eq!(report.limitations, ["Limite du décodage réseau"]);
+    assert!(report.catalogue.is_some());
+}
 #[test]
 fn switching_installations_and_missing_catalogues_cannot_reuse_previous_names() {
     let a = Fixture::new();
