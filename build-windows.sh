@@ -59,7 +59,9 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command '
     $env:CARGO_INCREMENTAL = "0"
     Remove-Item Env:\AETHERIS_SIGNING_KEY -ErrorAction SilentlyContinue
     $BuildProfile = $env:AETHERIS_WINDOWS_BUILD_PROFILE
-    $BuildArgs = @("build", "--locked")
+    # Desktop distribution only. Extraction runs inside aetheris.exe; the
+    # game-data and release CLI tools are not application dependencies.
+    $BuildArgs = @("build", "--locked", "--bin", "aetheris", "--bin", "aetheris-companion", "--bin", "aetheris-update-helper")
     if ($BuildProfile -eq "release") {
         $BuildArgs += "--release"
     } elseif ($BuildProfile -eq "profiling") {

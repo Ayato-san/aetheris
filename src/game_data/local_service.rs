@@ -31,6 +31,7 @@ struct Shared {
     cancel: Mutex<Option<Arc<AtomicBool>>>,
     epoch: AtomicU64,
     playing: AtomicBool,
+    terminal_error: Mutex<Option<String>>,
 }
 impl Shared {
     fn cancel(&self) {
@@ -64,22 +65,15 @@ impl Service {
             cancel: Mutex::new(None),
             epoch: AtomicU64::new(0),
             playing: AtomicBool::new(true),
+            terminal_error: Mutex::new(None),
         });
         let worker = shared.clone();
         let join = thread::Builder::new()
             .name("catalogue-coordinator".into())
             .spawn(move || {
-                if let Err(error) = run(&store, &rx, &worker) {
-                    let mut state = worker.snapshot.lock().unwrap();
-                    state.revision += 1;
-                    state.busy = false;
-                    state.failure = Some(Failure { kind: FailureKind::Storage, detail: error.to_string() });
-                    state.message = "Gestionnaire de données indisponible ; le reste de l’application reste accessible.".into();
-                    if let Some(selection) = &mut state.selection
-                        && selection.state == SelectionState::Validating
-                    {
-                        selection.state = SelectionState::Failed(error.to_string());
-                    }
+                if let Err(error) = coordinate(&store, &rx, &worker) {
+                    *worker.terminal_error.lock().unwrap() = Some(error.to_string());
+                    service_failure(&worker, &error.to_string());
                 }
             })?;
         Ok(Self(Arc::new(Inner {
@@ -93,9 +87,7 @@ impl Service {
     }
     pub fn send(&self, command: Command) {
         // Legacy fire-and-forget callers still get an observable failure.
-        if let Err(error) = self.try_send(command) {
-            self.report_send_error(&error);
-        }
+        let _ = self.try_send(command);
     }
     fn report_send_error(&self, error: &io::Error) {
         let mut state = self.0.shared.snapshot.lock().unwrap();
@@ -158,10 +150,18 @@ impl Service {
             }
         }
         self.0.tx.send(command).map_err(|_| {
-            let error = io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "Le gestionnaire de données est arrêté. Relancez Aetheris.",
-            );
+            let detail = self
+                .0
+                .shared
+                .terminal_error
+                .lock()
+                .unwrap()
+                .clone()
+                .map(|cause| format!("Gestionnaire de données interrompu : {cause}"))
+                .unwrap_or_else(|| {
+                    "Le gestionnaire de données est arrêté. Relancez Aetheris.".into()
+                });
+            let error = io::Error::new(io::ErrorKind::BrokenPipe, detail);
             self.report_send_error(&error);
             error
         })
@@ -393,10 +393,65 @@ fn remember_activation(store: &Path, prefs: &mut Preferences, cache: &Catalogue)
     Ok(())
 }
 
-fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Result<()> {
-    fs::create_dir_all(store)?;
-    let _lease = crate::companion::Lease::acquire(&super::metadata_path(store, "manager.lock"))?;
-    let mut prefs = load(store)?;
+fn service_failure(shared: &Shared, error: &str) {
+    let mut state = shared.snapshot.lock().unwrap();
+    state.revision += 1;
+    state.busy = false;
+    state.progress = None;
+    state.progress_started_at = None;
+    state.failure = Some(Failure {
+        kind: FailureKind::Storage,
+        detail: error.into(),
+    });
+    state.message = format!("Gestionnaire de données indisponible : {error}");
+    if let Some(selection) = &mut state.selection
+        && selection.state == SelectionState::Validating
+    {
+        selection.state = SelectionState::Failed(error.into());
+    }
+}
+
+fn initialize(store: &Path) -> Result<(crate::companion::Lease, Preferences)> {
+    fs::create_dir_all(store)
+        .map_err(|error| format!("Création du dossier {} : {error}", store.display()))?;
+    let lock = super::metadata_path(store, "manager.lock");
+    let lease = crate::companion::Lease::acquire(&lock)
+        .map_err(|error| format!("Accès exclusif à {} : {error}", lock.display()))?;
+    let prefs = load(store).map_err(|error| {
+        format!(
+            "Lecture des préférences {} (ou ancien fichier {}) : {error}",
+            super::metadata_path(store, "preferences.json").display(),
+            store.join("preferences.json").display()
+        )
+    })?;
+    Ok((lease, prefs))
+}
+
+// Initialization is internal to aetheris.exe. Keep receiving commands after an
+// initialization failure so an explicit new choice can retry without a restart.
+// Never repair/reset preferences or retry extraction on a timer.
+fn coordinate(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Result<()> {
+    let mut first = None;
+    loop {
+        match initialize(store) {
+            Ok((lease, prefs)) => return run(store, rx, shared, lease, prefs, first),
+            Err(error) => service_failure(shared, &error.to_string()),
+        }
+        first = match rx.recv() {
+            Ok(Command::Stop) | Err(_) => return Ok(()),
+            Ok(command) => Some(command),
+        };
+    }
+}
+
+fn run(
+    store: &Path,
+    rx: &mpsc::Receiver<Command>,
+    shared: &Arc<Shared>,
+    _lease: crate::companion::Lease,
+    mut prefs: Preferences,
+    mut first: Option<Command>,
+) -> Result<()> {
     let mut active = None;
     let mut job: Option<Job> = None;
     let mut queue = VecDeque::from([
@@ -411,7 +466,11 @@ fn run(store: &Path, rx: &mpsc::Receiver<Command>, shared: &Arc<Shared>) -> Resu
     let mut last_scan = Instant::now();
     snapshot(shared, &prefs, &active, true, &message);
     loop {
-        match rx.recv_timeout(Duration::from_millis(100)) {
+        let command = match first.take() {
+            Some(command) => Ok(command),
+            None => rx.recv_timeout(Duration::from_millis(100)),
+        };
+        match command {
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 shared.cancel();
                 save(store, &prefs)?;
@@ -1490,6 +1549,149 @@ mod tests {
             },
         );
         assert!(queue.iter().any(|task| matches!(task,Task::Discover {added:Some(path),..} if path == Path::new("manual-client"))));
+    }
+    #[test]
+    fn locked_manager_retries_in_process_after_the_lock_is_released() {
+        let root = std::env::temp_dir().join(format!(
+            "aetheris-manager-retry-{}",
+            disk::random().unwrap()
+        ));
+        let store = root.join("game-data");
+        fs::create_dir_all(&store).unwrap();
+        let lock =
+            crate::companion::Lease::acquire(&super::super::metadata_path(&store, "manager.lock"))
+                .unwrap();
+        let client = root.join("client");
+        fs::create_dir_all(client.join("Content/Paks")).unwrap();
+        fs::write(client.join("Content/Paks/test.pak"), b"fixture").unwrap();
+        let service = Service::start(store.clone()).unwrap();
+        let failed = wait(&service, |s| s.failure.is_some());
+        assert!(
+            failed
+                .failure
+                .unwrap()
+                .detail
+                .contains("game-data-manager.lock")
+        );
+        drop(lock);
+        service.try_send(Command::Add(client)).unwrap();
+        let recovered = wait(&service, |s| {
+            matches!(
+                &s.selection,
+                Some(SelectionFeedback {
+                    state: SelectionState::Applied(_),
+                    ..
+                })
+            )
+        });
+        assert!(recovered.failure.is_none());
+        assert!(
+            recovered
+                .installations
+                .iter()
+                .all(|i| i.consent == Consent::Offered)
+        );
+        assert!(!store.join("work").exists());
+        service.stop_and_join();
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn fatal_storage_error_remains_visible_on_subsequent_commands() {
+        let root =
+            std::env::temp_dir().join(format!("aetheris-fatal-cause-{}", disk::random().unwrap()));
+        let store = root.join("game-data");
+        let service = Service::start(store.clone()).unwrap();
+        wait(&service, |s| s.revision > 0 && !s.busy);
+        let preferences = super::super::metadata_path(&store, "preferences.json");
+        if preferences.exists() {
+            fs::remove_file(&preferences).unwrap();
+        }
+        fs::create_dir(&preferences).unwrap();
+        service.try_send(Command::Discover).unwrap();
+        wait(&service, |s| s.failure.is_some());
+        while !service
+            .0
+            .join
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .is_finished()
+        {
+            thread::yield_now();
+        }
+        let error = service
+            .try_send(Command::Add(root.join("client")))
+            .unwrap_err();
+        assert!(error.to_string().contains("Écriture des préférences"));
+        assert!(error.to_string().contains("game-data-preferences.json"));
+        assert!(
+            matches!(service.snapshot().selection.unwrap().state, SelectionState::Failed(message) if message.contains("game-data-preferences.json"))
+        );
+        service.stop_and_join();
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn startup_failure_preserves_its_cause_and_manual_selection_can_retry() {
+        let root = std::env::temp_dir().join(format!(
+            "aetheris-startup-retry-{}",
+            disk::random().unwrap()
+        ));
+        let store = root.join("game-data");
+        fs::create_dir_all(&store).unwrap();
+        let preferences = super::super::metadata_path(&store, "preferences.json");
+        fs::write(&preferences, b"invalid preferences fixture").unwrap();
+        let client = root.join("client");
+        fs::create_dir_all(client.join("Content/Paks")).unwrap();
+        fs::write(client.join("Content/Paks/test.pak"), b"fixture").unwrap();
+        let service = Service::start(store.clone()).unwrap();
+        let failed = wait(&service, |s| s.failure.is_some());
+        assert!(
+            failed
+                .failure
+                .unwrap()
+                .detail
+                .contains("game-data-preferences.json")
+        );
+        service.try_send(Command::Add(client.clone())).unwrap();
+        let rejected = wait(&service, |s| {
+            matches!(
+                &s.selection,
+                Some(SelectionFeedback {
+                    state: SelectionState::Failed(_),
+                    ..
+                })
+            )
+        });
+        assert!(
+            matches!(rejected.selection.unwrap().state, SelectionState::Failed(error) if error.contains("game-data-preferences.json"))
+        );
+        assert_eq!(
+            fs::read(&preferences).unwrap(),
+            b"invalid preferences fixture"
+        );
+        // Repair only the disposable fixture, without discarding user preferences.
+        save(&store, &Preferences::default()).unwrap();
+        service.try_send(Command::Add(client)).unwrap();
+        let recovered = wait(&service, |s| {
+            matches!(
+                &s.selection,
+                Some(SelectionFeedback {
+                    state: SelectionState::Applied(_),
+                    ..
+                })
+            )
+        });
+        assert!(recovered.failure.is_none());
+        assert!(
+            recovered
+                .installations
+                .iter()
+                .all(|i| i.consent == Consent::Offered)
+        );
+        assert!(!store.join("work").exists());
+        service.stop_and_join();
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn sending_to_a_stopped_service_reports_the_error() {

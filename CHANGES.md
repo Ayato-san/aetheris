@@ -86,6 +86,10 @@
 
 ### Fixes
 
+- Données du jeu : les erreurs de démarrage conservent leur cause et le chemin
+  concerné. Une nouvelle sélection ou recherche peut retenter l’initialisation
+  sans relancer Aetheris. L’extraction reste intégrée à l’application principale.
+
 - Données du jeu : les sélections manuelles affichent le chemin pendant sa
   validation, puis le résultat ou l’erreur près du sélecteur. Une annulation
   conserve le choix précédent ; la détection automatique ne remplace plus

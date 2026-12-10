@@ -240,7 +240,13 @@ fn save(store: &Path, prefs: &Preferences) -> Result<()> {
         &metadata_path(store, "preferences.json"),
         &serde_json::to_vec_pretty(prefs)?,
         None,
-    )?;
+    )
+    .map_err(|error| {
+        format!(
+            "Écriture des préférences {} : {error}",
+            metadata_path(store, "preferences.json").display()
+        )
+    })?;
     Ok(())
 }
 fn load(store: &Path) -> Result<Preferences> {

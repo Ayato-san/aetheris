@@ -718,3 +718,52 @@ Le build Windows debug a réussi et a été déplacé vers
 `~/projects/aetheris/target/windows/debug` avec la commande prescrite.
 L’exécutable livré contient le nouveau retour de sélection pour le retest
 du vrai dialogue sur le poste concerné.
+
+### Démarrage du gestionnaire — 9 décembre 2026
+
+Le message « Le gestionnaire de données est arrêté » signalé sur le build
+profiling indique un canal de commande fermé. Il ne prouve pas l’absence d’un
+exécutable externe : `Service::start` démarre le coordinateur dans un thread de
+`aetheris.exe`, et `Task::Build` appelle directement le pipeline Rust. Aucun
+processus d’extraction n’est lancé. Le script Windows construit désormais
+explicitement les trois exécutables distribués : application, compagnon et
+aide de mise à jour ; les outils CLI de diagnostic/release sont exclus.
+
+Un test avec des préférences temporaires invalides reproduit l’arrêt du service
+à l’initialisation. Avant correction, l’erreur n’indiquait pas le fichier et
+une sélection suivante remplaçait sa cause par le message de canal fermé.
+Désormais, les erreurs de création du dossier, de verrouillage et de lecture
+ou écriture des préférences indiquent l’opération et le chemin concernés.
+Une erreur fatale ultérieure reste également visible sur les commandes suivantes.
+
+Après un échec d’initialisation, le thread conserve son canal et attend une
+nouvelle commande explicite pour retenter l’initialisation. La sélection à
+l’origine de cette tentative est transmise au coordinateur si le démarrage
+réussit. Aucune boucle de relance périodique ni extraction automatique n’est
+ajoutée. Les préférences invalides ne sont ni effacées ni réinitialisées.
+Une cause persistante reste une erreur explicite ; cette correction ne permet
+pas de conclure à la cause initiale sur le PC de jeu à partir du seul ancien
+message générique.
+
+Trois tests ciblent les préférences invalides (conservées octet pour octet),
+la reprise après libération d’un verrou concurrent et la conservation d’une
+erreur fatale d’écriture. Les reprises de sélection laissent le consentement
+à `Offered` et ne créent aucun répertoire d’extraction. Toutes les fixtures
+résident dans des dossiers temporaires ; aucun fichier du jeu ni configuration
+personnelle n’est modifié pour ces tests.
+
+Validation locale : 32 tests ciblés réussis (4 ignorés), Clippy tous targets
+avec `ui-tests`, formatage, changelogs et diff vérifiés.
+
+Validation native Windows : les 13 tests du service passent en debug et avec
+`--profile profiling`. Les quatre tests de sélection GPUI passent également
+en debug, avec dialogues simulés. Cela vérifie le mode profiling et les cas
+de reprise sur fixtures ; aucune extraction complète du client réel ni
+manipulation du dialogue natif sur le PC de jeu n’a été effectuée dans cette
+recette.
+
+Le build Windows profiling a réussi et a été livré avec la commande prescrite
+vers `~/projects/aetheris/target/windows/profiling`. Le dossier contient
+exactement `aetheris.exe`, `aetheris-companion.exe` et
+`aetheris-update-helper.exe` à sa racine. Les nouveaux diagnostics sont présents
+dans l’exécutable principal livré.
