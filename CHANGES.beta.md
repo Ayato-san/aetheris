@@ -11,6 +11,10 @@
 
 ### Modify
 
+- Calcul des empreintes du catalogue accéléré par réutilisation des preuves des
+  lignes sources partagées et des tampons de chemins de traduction, avec les
+  mêmes empreintes de contenu et de traduction.
+
 ### Fixes
 
 - Historique des combats : les variantes regroupées conservent uniquement les

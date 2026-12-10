@@ -1984,6 +1984,153 @@ fn real_acquisition_and_evidence_fingerprints_preserve_catalogue() {
 }
 
 #[test]
+fn text_key_paths_preserve_nested_keys_wrappers_unicode_and_array_positions() {
+    let value = json!({
+        "A":[{"Key":"first"},7,{"Key":"ignored","Value":{"Nested":{"Key":"child"}}}],
+        "B":{"Key":{"Value":"wrapped"}},
+        "C/é":{"Key":"unicode"},
+        "D":[null,true,"plain"]
+    });
+    let mut keys = vec![("existing".into(), "retained".into())];
+    catalogue_projection::text_keys(&value, "/pré", &mut keys);
+    assert_eq!(
+        keys,
+        vec![
+            ("existing".into(), "retained".into()),
+            ("/pré/A/0".into(), "first".into()),
+            ("/pré/A/2/Value/Nested".into(), "child".into()),
+            ("/pré/C/é".into(), "unicode".into()),
+        ]
+    );
+}
+
+#[test]
+fn shared_source_fingerprints_keep_rows_namespaces_and_translations_independent() {
+    let mut data = batch(vec![
+        json!({"ID":1,"Title":{"Key":"name"}}),
+        json!({"ID":2,"Title":{"Key":"missing"}}),
+    ]);
+    let other: TableProbe =
+        serde_json::from_value(serde_json::to_value(&data["Item"]).unwrap()).unwrap();
+    data.insert("Other".into(), other);
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE catalogue_entity_sources(family TEXT,source_id INTEGER,source_name TEXT,source_row INTEGER,PRIMARY KEY(family,source_id,source_name,source_row)) WITHOUT ROWID;
+        INSERT INTO catalogue_entity_sources VALUES('a',1,'Item',0),('a',1,'Other',1),('a',2,'Item',1),('z',1,'Item',0),('z',2,'Item',0),('excluded',1,'Item',0);").unwrap();
+    let en = Localization {
+        namespace: "AION2".into(),
+        entries: BTreeMap::from([("name".into(), "Name".into())]),
+    };
+    let loc = Localization {
+        namespace: "AION2".into(),
+        entries: BTreeMap::from([("name".into(), "Nom".into())]),
+    };
+    let proof = |source: &str, pos: usize, key: &str| {
+        (
+            hash(&serde_json::to_vec(&(source, &data[source].layout.rows[pos])).unwrap()),
+            hash(&serde_json::to_vec(&vec![("/Title", key, text(&en, Some(key)))]).unwrap()),
+            hash(&serde_json::to_vec(&vec![("/Title", key, text(&loc, Some(key)))]).unwrap()),
+        )
+    };
+    let entry = |mut proofs: Vec<(String, String, String)>| {
+        proofs.sort();
+        (
+            hash(
+                &serde_json::to_vec(
+                    &proofs
+                        .iter()
+                        .map(|(source, en, _)| (source, en))
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap(),
+            ),
+            hash(
+                &serde_json::to_vec(&proofs.iter().map(|(_, _, loc)| loc).collect::<Vec<_>>())
+                    .unwrap(),
+            ),
+        )
+    };
+    let expected = BTreeMap::from([
+        (
+            ("a".into(), 1),
+            entry(vec![proof("Item", 0, "name"), proof("Other", 1, "missing")]),
+        ),
+        (("a".into(), 2), entry(vec![proof("Item", 1, "missing")])),
+        (("z".into(), 1), entry(vec![proof("Item", 0, "name")])),
+        (("z".into(), 2), entry(vec![proof("Item", 0, "name")])),
+    ]);
+    assert_eq!(
+        catalogue_projection::fingerprints(&db, &data, &en, &loc, &["z", "a", "a"]).unwrap(),
+        expected
+    );
+    let changed = Localization {
+        namespace: "AION2".into(),
+        entries: BTreeMap::from([("name".into(), "Autre nom".into())]),
+    };
+    let updated =
+        catalogue_projection::fingerprints(&db, &data, &en, &changed, &["a", "z"]).unwrap();
+    for (key, (english, localized)) in &expected {
+        assert_eq!(&updated[key].0, english);
+        assert_eq!(updated[key].1 == *localized, key.1 == 2 && key.0 == "a");
+    }
+}
+
+#[test]
+#[ignore = "requires AETHERIS_TEST_CATALOGUE; measures source evidence fingerprints on a read-only real catalogue"]
+fn real_source_evidence_fingerprint_measurements() {
+    let path = PathBuf::from(std::env::var_os("AETHERIS_TEST_CATALOGUE").unwrap());
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let groups = [
+        vec!["craft_recipes", "conversion_recipes", "quests"],
+        achievements::ROOTS.iter().map(|(_, f, _)| *f).collect(),
+        companions::ROOTS.iter().map(|(_, f, _)| *f).collect(),
+        vec!["daevanion_boards", "daevanion_nodes"],
+        world::ROOTS.iter().map(|(_, f, _)| *f).collect(),
+    ];
+    let template = serde_json::to_value(&batch(Vec::new())["Item"]).unwrap();
+    let names = db
+        .prepare("SELECT DISTINCT source_name FROM catalogue_entity_sources ORDER BY source_name")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    let mut data = BTreeMap::new();
+    for name in names {
+        let mut table: TableProbe = serde_json::from_value(template.clone()).unwrap();
+        table.layout.rows = source_rows(&db, &name).unwrap();
+        data.insert(name, table);
+    }
+    let empty = Localization {
+        namespace: "AION2".into(),
+        entries: BTreeMap::new(),
+    };
+    let identity: (String,String) = db.query_row("SELECT v.steam_build,m.region FROM catalogue_manifest m JOIN client_version v ON v.id=m.build_id WHERE m.id=1",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    eprintln!(
+        "Evidence measurement client={identity:?}, sources={}, rows={}",
+        data.len(),
+        data.values().map(|t| t.layout.rows.len()).sum::<usize>()
+    );
+    for (group, families) in groups.iter().enumerate() {
+        let mut previous = None;
+        for repetition in 0..3 {
+            let started = std::time::Instant::now();
+            let result =
+                catalogue_projection::fingerprints(&db, &data, &empty, &empty, families).unwrap();
+            let seconds = started.elapsed().as_secs_f64();
+            let digest = hash(&serde_json::to_vec(&result.iter().collect::<Vec<_>>()).unwrap());
+            if let Some(expected) = &previous {
+                assert_eq!(&digest, expected);
+            }
+            eprintln!(
+                "Evidence group={group} repetition={repetition} seconds={seconds:.6} entries={} sha256={digest}",
+                result.len()
+            );
+            previous = Some(digest);
+        }
+    }
+}
+
+#[test]
 fn evidence_fingerprints_keep_family_boundaries_and_accept_empty_or_repeated_filters() {
     let data = super::world_tests::fixture();
     let (db, _) = project(&data, None, "100", "fr-FR");

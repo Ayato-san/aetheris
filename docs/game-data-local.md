@@ -767,3 +767,93 @@ vers `~/projects/aetheris/target/windows/profiling`. Le dossier contient
 exactement `aetheris.exe`, `aetheris-companion.exe` et
 `aetheris-update-helper.exe` à sa racine. Les nouveaux diagnostics sont présents
 dans l’exécutable principal livré.
+
+### Empreintes des preuves partagées — issue #86, 10 décembre 2026
+
+Le calcul des empreintes sérialisait et parcourait à nouveau une ligne source
+pour chaque entité qui la référençait. Dans le catalogue `27137957/global`, la
+famille des familiers comporte 90 712 références pour 2 354 lignes distinctes.
+Les références sont maintenant lues par source et position : une seule preuve
+source/anglais/traduction est conservée et réutilisée pour les références
+adjacentes. Le cache Rust ne contient qu’une ligne d’empreintes ; il ne retient
+pas toutes les lignes ni les traductions. Le tri SQL reste à la charge de
+SQLite. Les preuves de chaque entité sont toujours triées avant leur empreinte
+finale : leurs multiplicité, provenance et limites de familles restent intactes.
+
+La recherche des clés de texte réutilise également un tampon de chemin lors de
+la descente JSON. Elle copie le chemin seulement quand une clé est reconnue et
+ne descend pas dans les valeurs scalaires. Les chemins, indices de tableaux,
+préfixes Unicode et règles des objets contenant `Value` restent identiques.
+Ces deux changements n’ajoutent aucun worker ni déclenchement d’extraction.
+
+#### Mesures ciblées Linux / WSL
+
+Protocole : code de production de référence `600b66d`, puis code optimisé ;
+profil Cargo `profiling`, `--lib --no-default-features`, sur Intel Core i7-13700
+(24 processeurs logiques). Le test ignoré
+`real_source_evidence_fingerprint_measurements` charge en lecture seule le même
+catalogue `27137957/global`, soit 2 105 sources et 281 498 lignes utilisées par
+les preuves. Le chargement/décompression est exclu des durées. Chaque groupe est
+calculé trois fois dans chaque exécutable ; le tableau indique les médianes.
+Les caches ne sont pas vidés et le CPU n’est pas épinglé. Les localisations du
+rejeu sont vides ; un test distinct vérifie les traductions non vides et leur
+modification entre appels.
+
+| Groupe d’empreintes | Entités | Avant | Après | Réduction |
+| --- | ---: | ---: | ---: | ---: |
+| Recettes et quêtes | 2 937 | 82,052 ms | 47,835 ms | 41,7 % |
+| Succès, titres et pass | 10 337 | 220,849 ms | 143,372 ms | 35,1 % |
+| Familiers, ailes et apparences | 4 253 | 213,399 ms | 100,460 ms | 52,9 % |
+| Daevanion | 6 492 | 144,736 ms | 59,478 ms | 58,9 % |
+| Monde | 24 550 | 873,169 ms | 425,247 ms | 51,3 % |
+
+Les 48 569 résultats ont exactement les mêmes empreintes avant/après, sur les
+trois répétitions. Empreintes SHA-256 de la sérialisation des résultats complets
+triés par groupe :
+
+| Groupe | SHA-256 |
+| --- | --- |
+| Recettes/quêtes | `45f65b68a36150a45c388108017ac0a341df4501ebbc16dfdfdeb718c3f30452` |
+| Succès | `e6c8e7ae2b727e07793020f4985dfd37361f455e8152df3695d8863a1300bff3` |
+| Compagnons | `ef310b6585ff6173ca31c5887aae613bc933cc23a185f4103ff0bbb0d90ddc18` |
+| Daevanion | `e6183fc8007ebf6958005f5f91a42eab66ebe7515207f451e78d39caa29e6a14` |
+| Monde | `01ec89a32f66bbdfd3e7dc444829fc427a7122d5f0e9c31790d72f1c8b495623` |
+
+La passe expérimentale avec seulement la réutilisation des preuves ralentissait
+légèrement les empreintes monde (médiane 900 ms contre 873 ms), malgré ses gains
+sur familiers et Daevanion. La réutilisation du tampon de chemins ramène ce
+même groupe à 425 ms. Les résultats restent identiques aux trois étapes.
+
+Le rejeu de la hiérarchie réelle vérifie aussi 147 529 entrées, depuis 746 lignes
+sources, avec toutes les valeurs et positions identiques. Aucun gain du temps
+de projection de cette hiérarchie n’est établi : les répétitions sous des charges
+différentes ne sont pas une mesure comparable de l’import complet.
+
+Les contrôles synthétiques vérifient explicitement les sources différentes à
+position identique, les sources partagées entre familles et IDs, les filtres
+répétés/vides/inconnus, les traductions absentes et modifiées, et les chemins de
+textes imbriqués. Le format SQLite et les contrats de lecture restent inchangés.
+L’empreinte existante de révision du modèle intègre ces sources modifiées ; les
+règles de refus d’une comparaison entre révisions différentes restent appliquées.
+
+Ces gains concernent uniquement les calculs mesurés. Ils ne constituent pas une
+réduction démontrée du temps d’import complet, ni un avant/après comparable aux
+410,07 s du client historique `26581260`. #86 reste ouverte pour les imports
+complets, premier import puis réimportation, et la réactivité pendant le jeu.
+
+Validation du code final : 294 tests de bibliothèque réussis sous Linux
+(20 ignorés), Clippy tous targets avec `ui-tests`, formatage et changelogs.
+Nativement sous Windows avec le profil `profiling`, les 85 tests ciblés de
+projection passent (6 ignorés). Les deux tests réels ont ensuite été exécutés
+explicitement sur une copie temporaire Windows du catalogue : les 15 mesures
+d’empreintes retrouvent les cinq SHA-256 de référence ci-dessus et la hiérarchie
+conserve ses 147 529 entrées. La copie de test est supprimée ; aucun fichier du
+jeu ni configuration personnelle n’a été modifié. Les durées Windows de ces
+passages ne constituent pas une comparaison avant/après Windows.
+
+Le build Windows `profiling` de cette passe réussit et a été livré par la
+commande prescrite dans `~/projects/aetheris/target/windows/profiling`.
+La racine contient uniquement l’application et ses deux exécutables de mise à
+jour. Pour la prochaine mesure complète de #86, lancer l’extraction explicitement
+depuis ce build et conserver les journaux JSONL/résumés, le build du jeu, le
+matériel et la charge ; mesurer séparément premier import et réimportation.

@@ -59,6 +59,10 @@
 
 ### Modify
 
+- Calcul des empreintes du catalogue accéléré par réutilisation des preuves des
+  lignes sources partagées et des tampons de chemins de traduction, avec les
+  mêmes empreintes de contenu et de traduction.
+
 - Rendu du contenu visible partagé entre les pages Accueil, Engine.ini et
   Design System, ainsi que les tables, les listes Combat et les options des Select.
 

@@ -1,5 +1,6 @@
 //! Shared source provenance, typed references, texts and fingerprints.
 use super::*;
+use std::fmt::Write as _;
 
 pub(super) fn rows<'a>(batch: &'a BTreeMap<String, TableProbe>, source: &str) -> &'a [Value] {
     batch
@@ -28,20 +29,34 @@ fn key(value: &Value) -> Option<String> {
     }
 }
 pub(super) fn text_keys(value: &Value, path: &str, output: &mut Vec<(String, String)>) {
+    text_keys_at(value, &mut path.to_owned(), output);
+}
+fn text_keys_at(value: &Value, path: &mut String, output: &mut Vec<(String, String)>) {
     match value {
         Value::Object(o) => {
             if !o.contains_key("Value")
                 && let Some(k) = string(&value["Key"])
             {
-                output.push((path.to_owned(), k.to_owned()));
+                output.push((path.clone(), k.to_owned()));
             }
             for (field, child) in o {
-                text_keys(child, &format!("{path}/{field}"), output);
+                if child.is_object() || child.is_array() {
+                    let length = path.len();
+                    path.push('/');
+                    path.push_str(field);
+                    text_keys_at(child, path, output);
+                    path.truncate(length);
+                }
             }
         }
         Value::Array(a) => {
             for (pos, child) in a.iter().enumerate() {
-                text_keys(child, &format!("{path}/{pos}"), output);
+                if child.is_object() || child.is_array() {
+                    let length = path.len();
+                    write!(path, "/{pos}").expect("writing to a String cannot fail");
+                    text_keys_at(child, path, output);
+                    path.truncate(length);
+                }
             }
         }
         _ => {}
@@ -54,7 +69,8 @@ pub(super) struct Origin<'a> {
     pub(super) row: usize,
 }
 type ReferenceIndex = BTreeMap<(String, String), BTreeMap<String, Vec<usize>>>;
-type EntryEvidence = Vec<(String, String, String)>;
+type SourceEvidence = (String, String, String);
+type EntryEvidence = Vec<SourceEvidence>;
 pub(super) struct Projection<'a> {
     pub(super) db: &'a Connection,
     pub(super) batch: &'a BTreeMap<String, TableProbe>,
@@ -305,8 +321,11 @@ pub(super) fn fingerprints(
     let mut evidence: BTreeMap<(String, i64), EntryEvidence> = BTreeMap::new();
     let placeholders = vec!["?"; families.len()].join(",");
     let sql = format!(
-        "SELECT family,source_id,source_name,source_row FROM catalogue_entity_sources WHERE family IN({placeholders}) ORDER BY family,source_id,source_name,source_row"
+        "SELECT family,source_id,source_name,source_row FROM catalogue_entity_sources WHERE family IN({placeholders}) ORDER BY source_name,source_row"
     );
+    // Adjacent references share the same source proof. Retain only one row's
+    // hashes; entity proofs are sorted below independently of SQL traversal.
+    let mut previous: Option<(String, i64, SourceEvidence)> = None;
     for result in
         db.prepare_cached(&sql)?
             .query_map(rusqlite::params_from_iter(families.iter()), |r| {
@@ -319,22 +338,32 @@ pub(super) fn fingerprints(
             })?
     {
         let (family, id, source, pos) = result?;
-        let row = &batch[&source].layout.rows[usize::try_from(pos)?];
-        let mut keys = Vec::new();
-        text_keys(row, "", &mut keys);
-        let english: Vec<_> = keys
-            .iter()
-            .map(|(path, key)| (path, key, text(en, Some(key))))
-            .collect();
-        let localized: Vec<_> = keys
-            .iter()
-            .map(|(path, key)| (path, key, text(loc, Some(key))))
-            .collect();
-        evidence.entry((family, id)).or_default().push((
-            hash(&serde_json::to_vec(&(source, row))?),
-            hash(&serde_json::to_vec(&english)?),
-            hash(&serde_json::to_vec(&localized)?),
-        ));
+        if previous
+            .as_ref()
+            .is_none_or(|(name, row, _)| *name != source || *row != pos)
+        {
+            let row = &batch[&source].layout.rows[usize::try_from(pos)?];
+            let mut keys = Vec::new();
+            text_keys(row, "", &mut keys);
+            let english: Vec<_> = keys
+                .iter()
+                .map(|(path, key)| (path, key, text(en, Some(key))))
+                .collect();
+            let localized: Vec<_> = keys
+                .iter()
+                .map(|(path, key)| (path, key, text(loc, Some(key))))
+                .collect();
+            let proof = (
+                hash(&serde_json::to_vec(&(&source, row))?),
+                hash(&serde_json::to_vec(&english)?),
+                hash(&serde_json::to_vec(&localized)?),
+            );
+            previous = Some((source, pos, proof));
+        }
+        evidence
+            .entry((family, id))
+            .or_default()
+            .push(previous.as_ref().unwrap().2.clone());
     }
     let mut result = BTreeMap::new();
     for (key, mut parts) in evidence {
