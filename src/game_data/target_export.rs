@@ -343,8 +343,10 @@ fn export_inner(
     }
     let steam = discovery::steam_manifest(manifest)?;
     let build = steam.build_id.parse::<u64>()?;
-    if validated.is_some_and(|c| c.client.version != steam.build_id) {
-        return Err(invalid("client manifest changed after contract selection").into());
+    if let Some(context) = validated
+        && context.steam_installation != steam.installed_fingerprint()?
+    {
+        return Err(invalid("Steam installation changed after contract selection").into());
     }
     if steam.app_id != "3393110" || build == 0 {
         return Err(invalid("expected identified AION 2 client").into());
@@ -892,7 +894,15 @@ fn export_inner(
             "catalogue.verify_source_bytes",
             path.to_str(),
             fs::metadata(&path)?.len(),
-            |_| -> Result<bool> { Ok(hash(&read(&path)?) != expected) },
+            |_| -> Result<bool> {
+                if let Some(context) = validated
+                    && path == manifest
+                {
+                    return Ok(discovery::steam_manifest(&path)?.installed_fingerprint()?
+                        != context.steam_installation);
+                }
+                Ok(hash(&read(&path)?) != expected)
+            },
         )? {
             return Err(invalid(format!("catalogue source changed: {}", path.display())).into());
         }

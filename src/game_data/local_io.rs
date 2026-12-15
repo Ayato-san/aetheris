@@ -144,14 +144,7 @@ pub(super) fn identity(i: &Installation) -> Option<ClientIdentity> {
 
 // Steam rewrites launch/download bookkeeping without changing installed data.
 fn manifest_content(path: &Path) -> Result<String> {
-    let m = discovery::steam_manifest(path)?;
-    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&(
-        m.app_id,
-        m.install_directory,
-        m.build_id,
-        m.language,
-        m.installed_depots,
-    ))?)))
+    Ok(discovery::steam_manifest(path)?.installed_fingerprint()?)
 }
 
 /// Stable content proof; raw manifest hashes remain available in provenance.
@@ -692,7 +685,9 @@ pub(super) fn build(
                 game_data::inventory_with_control(&i.root, control)
             })
             .map_err(|e| classify(FailureKind::SourceChanged, e))?;
-        if before != after
+        if after.problems != before.problems
+            || content_fingerprint(&before).map_err(|e| failure(FailureKind::SourceChanged, e))?
+                != content_fingerprint(&after).map_err(|e| failure(FailureKind::SourceChanged, e))?
             || stamp_installation(i).map_err(|e| failure(FailureKind::SourceChanged, e))? != i.stamp
         {
             return Err(failure(

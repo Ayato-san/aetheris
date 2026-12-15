@@ -617,6 +617,12 @@ permet de reconnaître les mêmes archives et de conserver le catalogue.
 Les profils avancés modifiés restent invalidants. Les inventaires complets
 avant/après une extraction acceptée restent obligatoires.
 
+Le même critère s’applique lorsque Steam réécrit le manifeste pendant une
+extraction. Le normaliseur compare les champs installés et conserve le hash
+brut observé pour la provenance. Avant activation, Aetheris vérifie les
+empreintes des archives, les autres métadonnées et les champs installés.
+Un changement de suivi seul permet la publication et le nettoyage habituel.
+
 Pour un catalogue existant, une vérification complète après clic sur
 **Extraire les données** migre les anciennes empreintes : elle réutilise le hash du manifeste conservé en base et compare
 l’inventaire de toutes les archives, avec l’identité du client vérifiée. Elle

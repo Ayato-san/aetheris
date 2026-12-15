@@ -90,6 +90,9 @@
 
 ### Fixes
 
+- Extraction locale : lancer le jeu pendant l’import ne bloque plus la
+  publication lorsque Steam modifie uniquement ses informations de suivi.
+
 - Catalogue local : un nouveau build Steam peut être extrait avec le même
   exécutable lorsque ses tables correspondent aux formats pris en charge.
 

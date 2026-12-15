@@ -113,6 +113,20 @@ pub struct SteamManifest {
     pub installed_depots: BTreeMap<String, SteamDepot>,
 }
 
+impl SteamManifest {
+    /// Installed content, independent of Steam's launch and download bookkeeping.
+    pub(super) fn installed_fingerprint(&self) -> io::Result<String> {
+        let bytes = serde_json::to_vec(&(
+            &self.app_id,
+            &self.install_directory,
+            &self.build_id,
+            &self.language,
+            &self.installed_depots,
+        ))?;
+        Ok(hex::encode(Sha256::digest(bytes)))
+    }
+}
+
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub struct SteamDepot {
     pub manifest_id: String,
