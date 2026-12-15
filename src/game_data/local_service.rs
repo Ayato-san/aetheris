@@ -1835,6 +1835,44 @@ mod tests {
         service.stop_and_join();
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    #[ignore = "requires AETHERIS_TEST_CLIENT and AETHERIS_TEST_MANIFEST; selects metadata only, without extraction"]
+    fn real_client_selection_does_not_start_extraction() {
+        let client = PathBuf::from(std::env::var_os("AETHERIS_TEST_CLIENT").unwrap());
+        let manifest = PathBuf::from(std::env::var_os("AETHERIS_TEST_MANIFEST").unwrap());
+        let root = std::env::temp_dir().join(format!(
+            "aetheris-real-selection-{}",
+            disk::random().unwrap()
+        ));
+        let store = root.join("game-data");
+        let service = Service::start(store.clone()).unwrap();
+        service.set_playing(false);
+        service.try_send(Command::Add(client.clone())).unwrap();
+        let added = wait(&service, |s| {
+            !s.busy && (s.selected.is_some() || s.message.starts_with("Traitement impossible :"))
+        });
+        assert!(added.selected.is_some(), "{}", added.message);
+        service
+            .try_send(Command::Manifest(manifest.clone()))
+            .unwrap();
+        let saved = wait(&service, |s| {
+            !s.busy && (s.installations.iter().any(|i| i.manifest.is_some()) || s.failure.is_some())
+        });
+        service.stop_and_join();
+        let prefs = load(&store).unwrap();
+        let installation = selected(&prefs).unwrap();
+        assert!(saved.failure.is_none(), "{:?}", saved.failure);
+        assert_eq!(installation.root, disk::installation_root(&client).unwrap());
+        assert_eq!(
+            installation.manifest,
+            Some(manifest.canonicalize().unwrap())
+        );
+        assert_eq!(installation.consent, Consent::Offered);
+        assert!(saved.active.is_none());
+        assert!(!store.join("work").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn wait(service: &Service, predicate: impl Fn(&Snapshot) -> bool) -> Snapshot {
         let until = Instant::now() + Duration::from_secs(15);
         loop {
