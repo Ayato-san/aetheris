@@ -17,8 +17,8 @@ mod binary;
 pub mod cache;
 pub mod catalog;
 pub mod daevanion_graph;
-#[cfg(debug_assertions)]
 pub mod debug_browser;
+pub use debug_browser::explorer;
 pub mod discovery;
 mod inventory;
 pub mod items;

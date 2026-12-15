@@ -1,7 +1,9 @@
-//! Read-only catalogue inspection for the development UI. No connection crosses
-//! the worker boundary and no inspection creates or upgrades a database.
+//! Read-only catalogue cards and technical inspection, shared with the player
+//! explorer. No connection crosses a worker boundary or upgrades a database.
 #[path = "display_numbers.rs"]
 pub mod display_numbers;
+#[path = "explorer.rs"]
+pub mod explorer;
 
 use super::{binary::invalid, catalog::Result, target_export};
 use rusqlite::{Connection, OpenFlags, types::Value};
@@ -45,10 +47,13 @@ pub use resource_card::ResourceFamily;
 pub fn definition(path: &Path, family: Family, id: i64) -> Result<DefinitionCard> {
     let mut db = open(path)?;
     let tx = db.transaction()?;
+    definition_in(&tx, family, id)
+}
+fn definition_in(tx: &Connection, family: Family, id: i64) -> Result<DefinitionCard> {
     let mut card = if let Family::Resources(resource) = family {
-        resource_card::load(&tx, resource, id)?
+        resource_card::load(tx, resource, id)?
     } else {
-        definition_card::load(&tx, family, id)?
+        definition_card::load(tx, family, id)?
     };
     let locale: String = tx.query_row(
         "SELECT locale FROM catalogue_manifest WHERE id=1",
@@ -86,7 +91,7 @@ pub fn definition(path: &Path, family: Family, id: i64) -> Result<DefinitionCard
 }
 const RELATION_LIMIT: usize = 200;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Family {
     Items,
     Skills,
@@ -400,8 +405,11 @@ fn section(
 pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec<String>> {
     let mut db = open(path)?;
     let db = db.transaction()?;
+    detail_in(&db, family, id, sources)
+}
+fn detail_in(db: &Connection, family: Family, id: i64, sources: bool) -> Result<Vec<String>> {
     if family == Family::Sprites {
-        let card = sprite_card::load(&db, id)?;
+        let card = sprite_card::load(db, id)?;
         let mut lines = vec![
             format!("Sprite #{} · {}", card.id, card.asset_path),
             format!("{} × {} px · {}", card.width, card.height, card.image_state),
@@ -417,7 +425,7 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
         Family::Resources(resource) => resource.predicate(),
         _ => "id=?".into(),
     };
-    let row = records(&db, family.table(), &predicate, &[Value::Integer(id)], 1)?
+    let row = records(db, family.table(), &predicate, &[Value::Integer(id)], 1)?
         .pop()
         .ok_or_else(|| invalid("Entrée absente du catalogue ; actualisez la liste."))?;
     let mut lines = vec![format!("{} · #{id}", family.label())];
@@ -425,7 +433,7 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
         lines.push("Permissions : item_flags = true ; item_false_flags = false ; absentes des deux = inconnues.".into());
     }
     lines.push("Valeurs et unités conservées telles qu’extraites ; une référence résolue ne valide pas son interprétation.".into());
-    describe(&db, family.table(), &row, &mut lines, "", true)?;
+    describe(db, family.table(), &row, &mut lines, "", true)?;
     let tables = db
         .prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")?
         .query_map([], |r| r.get::<_, String>(0))?
@@ -433,7 +441,7 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
     let mut effects = Vec::new();
     let mut source_links: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     for table in tables {
-        for fk in foreign_keys(&db, &table)? {
+        for fk in foreign_keys(db, &table)? {
             if fk.table != family.table() {
                 continue;
             }
@@ -448,7 +456,7 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
                 .map(|(from, _)| format!("{}=?", quote(from)))
                 .collect::<Vec<_>>()
                 .join(" AND ");
-            let related = section(&db, &table, &predicate, &args, &mut lines)?;
+            let related = section(db, &table, &predicate, &args, &mut lines)?;
             if sources {
                 for row in &related {
                     if let (Some(Value::Text(name)), Some(Value::Integer(pos))) =
@@ -468,7 +476,7 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
                         "item_set_members",
                         "item_set_bonuses",
                     ] {
-                        section(&db, name, "set_id=?", &[set["set_id"].clone()], &mut lines)?;
+                        section(db, name, "set_id=?", &[set["set_id"].clone()], &mut lines)?;
                     }
                 }
             }
@@ -480,7 +488,7 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
         "catalogue_entity_icons",
     ] {
         section(
-            &db,
+            db,
             table,
             "family=? AND source_id=?",
             &[
@@ -491,7 +499,7 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
         )?;
     }
     section(
-        &db,
+        db,
         "catalogue_comparisons",
         "family=?",
         &[Value::Text(family.evidence_family().into())],
@@ -499,14 +507,14 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
     )?;
     if family == Family::Abnormals {
         effects.extend(section(
-            &db,
+            db,
             "skill_effects",
             "abnormal_id=?",
             &[Value::Integer(id)],
             &mut lines,
         )?);
         section(
-            &db,
+            db,
             "skill_abnormal_links",
             "abnormal_id=?",
             &[Value::Integer(id)],
@@ -521,14 +529,14 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
             .unwrap()
             .clone();
         section(
-            &db,
+            db,
             "skill_effect_values",
             "kind_id=? AND effect_id=?",
             &[kind.clone(), eid.clone()],
             &mut lines,
         )?;
         let code = records(
-            &db,
+            db,
             "skill_effect_kinds",
             "id=?",
             std::slice::from_ref(&kind),
@@ -545,7 +553,7 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
         });
         if code.as_deref() == Some("se") {
             section(
-                &db,
+                db,
                 "skill_conditions",
                 "effect_id=?",
                 std::slice::from_ref(&eid),
@@ -554,7 +562,7 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
         }
         if let Some(code) = &code {
             let applications = section(
-                &db,
+                db,
                 "skill_abnormal_links",
                 "effect_kind=? AND effect_id=?",
                 &[Value::Text(code.clone()), eid.clone()],
@@ -562,7 +570,7 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
             )?;
             for application in applications {
                 section(
-                    &db,
+                    db,
                     "skill_abnormals",
                     "id=?",
                     &[application["abnormal_id"].clone()],
@@ -575,10 +583,10 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
             Some("abe") => "abe_level",
             _ => continue,
         };
-        for definition in records(&db, "skill_effects", "kind_id=? AND id=?", &[kind, eid], 1)? {
+        for definition in records(db, "skill_effects", "kind_id=? AND id=?", &[kind, eid], 1)? {
             if let Some(Value::Text(group)) = definition.get("level_group") {
                 let levels = section(
-                    &db,
+                    db,
                     "skill_effects",
                     "level_group=? AND level IS NOT NULL AND kind_id=(SELECT id FROM skill_effect_kinds WHERE code=?)",
                     &[Value::Text(group.clone()), Value::Text(level_kind.into())],
@@ -586,7 +594,7 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
                 )?;
                 for level in levels {
                     section(
-                        &db,
+                        db,
                         "skill_effect_values",
                         "kind_id=? AND effect_id=?",
                         &[level["kind_id"].clone(), level["id"].clone()],
@@ -598,7 +606,7 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
     }
     if sources && let Family::Resources(resource) = family {
         let links = records(
-            &db,
+            db,
             "catalogue_entity_sources",
             "family=? AND source_id=?",
             &[Value::Text(resource.key().into()), Value::Integer(id)],
@@ -618,14 +626,14 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
     }
     if sources {
         if matches!(family, Family::Resources(resource) if resource.key() == "loot_tables") {
-            resource_card::loot_sources(&db, &row, &mut lines)?;
+            resource_card::loot_sources(db, &row, &mut lines)?;
         }
         if !matches!(family, Family::Resources(_)) {
             lines.push(format!(
                 "\n━━ Source complète {} · #{id} ━━",
                 family.source()
             ));
-            let rows = target_export::source_rows(&db, family.source())?;
+            let rows = target_export::source_rows(db, family.source())?;
             for source in rows
                 .iter()
                 .filter(|r| r["ID"].as_i64().or_else(|| r["ID"]["Value"].as_i64()) == Some(id))
@@ -638,7 +646,7 @@ pub fn detail(path: &Path, family: Family, id: i64, sources: bool) -> Result<Vec
             }
         }
         for (name, positions) in source_links {
-            let rows = target_export::source_rows(&db, &name)?;
+            let rows = target_export::source_rows(db, &name)?;
             for pos in positions {
                 lines.push(format!("\n━━ Source liée {name} · ligne {pos} ━━"));
                 if let Some(row) = rows.get(pos) {
@@ -1234,7 +1242,7 @@ mod tests {
                 results[0].levels[0].sections[0]
                     .fields
                     .iter()
-                    .any(|f| f.value == format!("quantity : {quantity}"))
+                    .any(|f| f.name_en == "Quantity" && f.value == quantity)
             );
             let lines = detail(&path, resource(key), 7, false).unwrap().join("\n");
             assert!(lines.contains(name));

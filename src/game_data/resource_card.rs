@@ -2,7 +2,7 @@
 use super::*;
 use rusqlite::OptionalExtension;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ResourceFamily {
     key: &'static str,
     label: &'static str,
@@ -24,6 +24,7 @@ impl ResourceFamily {
         }
     }
     pub const ALL: &'static [Self] = &[
+        Self::new("item_sets", "Ensembles d’objets", "sets", "ItemSet"),
         Self::new(
             "craft_recipes",
             "Recettes de fabrication",
@@ -229,7 +230,7 @@ fn display_column(cols: &[(String, String)], localized: bool) -> Option<&str> {
     let candidates = if localized {
         &["name_localized", "name_light_localized"][..]
     } else {
-        &["name_en", "name_light_en"][..]
+        &["name_en", "name_light_en", "code"][..]
     };
     candidates.iter().find_map(|name| {
         cols.iter()
@@ -291,8 +292,15 @@ pub(super) fn listing_query(db: &Connection, family: ResourceFamily) -> Result<S
     } else {
         aliases.join(" || ' ' || ")
     };
+    let localized_available = if family.key == "skins" {
+        "EXISTS(SELECT 1 FROM skin_variants WHERE skin_id=t.id AND NULLIF(name_localized,'') IS NOT NULL)".into()
+    } else {
+        display_column(&cols, true)
+            .map(|name| format!("NULLIF(t.{},'') IS NOT NULL", quote(name)))
+            .unwrap_or_else(|| "0".into())
+    };
     Ok(format!(
-        "SELECT t.id AS id,COALESCE({},NULL) AS localized,COALESCE({},NULL) AS english,{aliases} AS aliases FROM {} t WHERE {} ORDER BY t.id",
+        "SELECT t.id AS id,COALESCE({},NULL) AS localized,COALESCE({},NULL) AS english,{aliases} AS aliases,{localized_available} AS localized_available FROM {} t WHERE {} ORDER BY t.id",
         loc.join(","),
         en.join(","),
         quote(family.table),
@@ -389,6 +397,26 @@ fn label(key: &str) -> (&'static str, &'static str) {
         ),
         "description_en" => ("Description", "Description"),
         "name_en" => ("Name", "Nom"),
+        "recommended_level" => ("Recommended level", "Niveau recommandé"),
+        "mastery_level" => ("Required mastery", "Maîtrise requise"),
+        "recommended_min_members" => ("Minimum recommended party", "Groupe recommandé minimal"),
+        "recommended_max_members" => ("Maximum recommended party", "Groupe recommandé maximal"),
+        "death_limit" => ("Death limit", "Limite de morts"),
+        "rebirth_limit" => ("Rebirth limit", "Limite de résurrections"),
+        "premium_source" => ("Premium track", "Piste premium"),
+        "account_shared" => ("Shared across account", "Partagé sur le compte"),
+        "can_give_up" => ("Can abandon", "Abandon autorisé"),
+        "attackable" => ("Attackable", "Attaquable"),
+        "named" => ("Named creature", "Créature nommée"),
+        "step_number" | "step_order" => ("Step", "Étape"),
+        "quantity" => ("Quantity", "Quantité"),
+        "enchantment" => ("Enhancement", "Amélioration"),
+        "role" => ("Role", "Rôle"),
+        "mode" => ("Reward mode", "Mode de récompense"),
+        "optional" => ("Optional objective", "Objectif facultatif"),
+        "season_number" => ("Season", "Saison"),
+        "equipment_level" => ("Equipment level", "Niveau d’équipement"),
+        "equipped_count" => ("Required equipped pieces", "Pièces équipées requises"),
         _ => ("Field", "Champ"),
     }
 }
@@ -671,10 +699,52 @@ pub(super) fn load(db: &Connection, family: ResourceFamily, id: i64) -> Result<D
                 "family='quest_steps' AND source_id IN(SELECT id FROM quest_steps WHERE quest_id=?)",
             ),
         ],
-        "achievements" => &[(
-            "catalogue_item_links",
-            "family='achievement_rewards' AND source_id IN(SELECT id FROM achievement_rewards WHERE achievement_id=?)",
+        "achievements" => &[
+            (
+                "catalogue_item_links",
+                "family='achievement_rewards' AND source_id IN(SELECT id FROM achievement_rewards WHERE achievement_id=?)",
+            ),
+            (
+                "achievement_groups",
+                "id IN(SELECT group_id FROM achievements WHERE id=?)",
+            ),
+        ],
+        "battle_passes" => &[
+            (
+                "battle_pass_groups",
+                "id IN(SELECT group_id FROM battle_passes WHERE id=?)",
+            ),
+            (
+                "seasons",
+                "id IN(SELECT g.season_id FROM battle_pass_groups g JOIN battle_passes p ON p.group_id=g.id WHERE p.id=?)",
+            ),
+            (
+                "catalogue_periods",
+                "family='seasons' AND source_id IN(SELECT g.season_id FROM battle_pass_groups g JOIN battle_passes p ON p.group_id=g.id WHERE p.id=?)",
+            ),
+        ],
+        "supply_requests" => &[(
+            "supply_request_groups",
+            "id IN(SELECT group_id FROM supply_request_variants WHERE request_id=?)",
         )],
+        "world_dungeons" => &[
+            (
+                "world_dungeon_groups",
+                "id IN(SELECT group_id FROM world_dungeons WHERE id=?)",
+            ),
+            ("dungeon_reward_rolls", "dungeon_id=?"),
+        ],
+        "item_sets" => &[("item_set_members", "set_id=?")],
+        "world_npcs" => &[
+            (
+                "world_spawners",
+                "id IN(SELECT spawner_id FROM world_spawn_candidates WHERE npc_id=?)",
+            ),
+            (
+                "world_spawn_positions",
+                "spawner_id IN(SELECT spawner_id FROM world_spawn_candidates WHERE npc_id=?)",
+            ),
+        ],
         "pets" => &[
             (
                 "pet_families",

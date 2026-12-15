@@ -38,7 +38,7 @@ impl ItemRelation {
                 number(locale, min, Presentation::Integer),
                 number(locale, max, Presentation::Integer)
             ),
-            (Some(n), _) if n > 0 => format!("×{}", number(locale, n, Presentation::Integer)),
+            (Some(n), _) if n >= 0 => format!("×{}", number(locale, n, Presentation::Integer)),
             _ => String::new(),
         }
     }
