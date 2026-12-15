@@ -1,6 +1,6 @@
 //! Production lifecycle controls; all catalogue I/O belongs to the local service.
 use crate::ui::{
-    components::{Button, ButtonVariant, icons},
+    components::{Button, ButtonVariant, ScrollContainer, icons},
     theme::{
         aion2 as theme,
         aion2::{PANEL, PANEL_MUTED, TEXT_MUTED, WARNING},
@@ -56,6 +56,9 @@ impl GameDataPage {
                 },
             ),
         };
+        Self::observing(service, state, cx)
+    }
+    fn observing(service: Option<Service>, state: Snapshot, cx: &mut Context<Self>) -> Self {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -447,14 +450,14 @@ impl Render for GameDataPage {
                     .child(text.lines().take(120).collect::<Vec<_>>().join("\n")),
             );
         }
-        div().id("game-data-recovery").flex().flex_col().size_full().min_h_0().overflow_y_scroll().child(
+        ScrollContainer::new("game-data-recovery",
             div().flex().flex_col().items_center().p_8().gap_6().child(
                 div().flex().items_center().justify_center().size(px(64.)).rounded_md().bg(rgb(PANEL_MUTED)).child(icons::CloudDownload::new(px(36.),px(36.),rgb(theme::ACCENT)))
             ).child(div().text_size(px(28.)).font_weight(FontWeight::BOLD).child(if s.busy {"Récupération des données du jeu"}else {"Récupérer les données du jeu"}))
             .child(div().text_sm().text_color(rgb(TEXT_MUTED)).child("Les données locales d’Aion 2 permettent la consultation hors ligne, sans personnage connecté."))
             .child(div().w_full().max_w(px(800.)).child(panel))
             .child(div().text_xs().text_color(rgb(TEXT_MUTED)).child("Les données sont extraites depuis les fichiers locaux du jeu. Aucun catalogue fourni ni transfert vers un serveur."))
-        )
+        ).size_full().min_h_0()
     }
 }
 fn selection_notice(panel: gpui::Div, notice: Option<&SelectionNotice>) -> gpui::Div {
@@ -554,3 +557,7 @@ fn progress_detail(detail: &str) -> &str {
 #[cfg(all(test, feature = "ui-tests"))]
 #[path = "game_data_selection_tests.rs"]
 mod selection_tests;
+
+#[cfg(all(test, feature = "ui-tests"))]
+#[path = "game_data_tests.rs"]
+mod integration_tests;
