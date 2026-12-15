@@ -88,7 +88,7 @@ fn hash(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 // Reader/model revisions are independent of the game build and Git metadata.
-fn reader_revision() -> String {
+pub(super) fn reader_revision() -> String {
     let mut sha = Sha256::new();
     for source in [
         include_str!("target_export.rs"),

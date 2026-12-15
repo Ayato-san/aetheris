@@ -329,7 +329,7 @@ le nettoyage. Les mesures sont des temps écoulés, incluant I/O, attente et
 limitation de priorité pendant le jeu. Elles servent à sélectionner les blocs
 à étudier pour une parallélisation ; elles ne mesurent pas le temps CPU seul.
 
-Les deux inventaires complets des archives (avant et après la construction)
+Les inventaires complets des archives
 calculent les SHA-256 avec deux workers maximum, ou un seul sur les machines
 ayant au plus deux processeurs logiques. Les fichiers sont traités par taille
 décroissante, par paires de tailles voisines, puis les résultats retrouvent
@@ -488,8 +488,20 @@ Si le catalogue précédent a disparu depuis son inspection, la construction
 continue sans historique et crée une base neuve. Un catalogue présent mais
 invalide reste une erreur ; le diagnostic de fichier absent indique son chemin.
 Les entrées temporaires et les rapports d’un traitement échoué restent
-consultables jusqu’à la prochaine publication réussie. Le répertoire de
-préparation SQLite reste plat pour respecter les limites de chemins Windows.
+consultables jusqu’à la prochaine publication réussie.
+
+Une extraction lancée par le joueur repart des archives si `game-data/` est
+vide. Pour reprendre des tables déjà déchiffrées ou un catalogue dont l’export
+s’est terminé, ce dossier doit contenir le point de reprise et les fichiers
+correspondants. Aetheris vérifie le build, la distribution, les entrées de
+configuration, la révision du lecteur et les empreintes des fichiers conservés.
+Les nouveaux points de reprise s’appuient sur les métadonnées initiales des
+archives et effectuent l’inventaire complet avant publication. Une reprise à la publication exige aussi
+la même révision du normaliseur et le même catalogue précédent. Elle passe à
+la publication après un seul inventaire. Des rapports seuls ne permettent
+pas de reprendre une étape. Les points de reprise sont nettoyés après
+publication et ne déclenchent aucun travail au démarrage.
+Le répertoire de préparation SQLite reste plat pour respecter les limites de chemins Windows.
 
 L’application vérifie le hash, le format SQLite et l’identité d’un catalogue
 réutilisé. Le catalogue local courant est utilisé pour le client sélectionné ;
@@ -614,8 +626,7 @@ Un catalogue valide muni de la nouvelle preuve de contenu est réutilisé sans
 refaire l’inventaire SHA-256 complet des archives à chaque démarrage. Si
 l’empreinte rapide change, une vérification des octets demandée par le joueur
 permet de reconnaître les mêmes archives et de conserver le catalogue.
-Les profils avancés modifiés restent invalidants. Les inventaires complets
-avant/après une extraction acceptée restent obligatoires.
+Les profils avancés modifiés restent invalidants.
 
 Le même critère s’applique lorsque Steam réécrit le manifeste pendant une
 extraction. Le normaliseur compare les champs installés et conserve le hash
@@ -879,3 +890,30 @@ La racine contient uniquement l’application et ses deux exécutables de mise �
 jour. Pour la prochaine mesure complète de #86, lancer l’extraction explicitement
 depuis ce build et conserver les journaux JSONL/résumés, le build du jeu, le
 matériel et la charge ; mesurer séparément premier import et réimportation.
+
+### Vérification des sources avant publication
+
+Pour une extraction neuve, Aetheris relève au départ le build et les dépôts
+installés, les paramètres de lecture et les métadonnées des archives (chemins,
+tailles et dates). Il compare cette signature avant de lancer l’inventaire
+SHA-256 complet, puis après celui-ci avant publication. Une modification
+détectée bloque l’activation. Les changements de suivi Steam sont ignorés.
+L’inventaire final enregistre une preuve de contenu ; sans empreinte initiale
+il ne détecte pas une modification d’octets qui conserverait toutes les
+métadonnées. Une reprise ou une vérification d’un ancien catalogue peut
+nécessiter un inventaire dès le départ pour contrôler la preuve disponible.
+
+### Extraction complète sur le PC de jeu — 15 décembre 2026
+
+La trace Windows `7fa5aef48a4726292a57fb6c266581b1` confirme la construction,
+la publication et le nettoyage du catalogue. Le manifeste fourni identifie
+le build Steam `27280135`. Le journal se termine sur `complete`, avec
+`local.publish` (24 s) puis `local.cleanup` (1 min 02 s) réussis. Le seul
+refus individuel de lecture est `NavSignature.dat`, déjà hors périmètre.
+
+La tentative a duré 1 h 27 min 58 s, nettoyage inclus. Les deux inventaires
+complets ont pris 37 min 34 s et 35 min 57 s, soit environ 84 % de la durée.
+Chaque inventaire a vérifié 886 fichiers totalisant 87,57 Go, avec deux
+workers. Le déchiffrement a pris 40 s et l’export SQLite 4 min 34 s.
+Il s’agit d’une référence de bout en bout pour #86. Cette trace ne contient
+aucune reprise et ne fournit pas de comparaison avant/après sur le même client.

@@ -196,8 +196,8 @@ pub(super) fn same_content(cache: &Catalogue, full: &game_data::Inventory) -> Re
     Ok(previous == &legacy)
 }
 
-/// A cheap change detector, never substituted for the full before/after inventory
-/// of an accepted extraction. Symlinks and metadata errors fail explicitly.
+/// A cheap change detector used before extraction and around the final inventory.
+/// Symlinks and metadata errors fail explicitly.
 pub(super) fn stamp(root: &Path, profile_path: Option<&Path>) -> Result<String> {
     stamp_with_manifest(root, profile_path, None)
 }
@@ -532,6 +532,171 @@ fn failure(kind: FailureKind, error: impl ToString) -> Failure {
         detail: error.to_string(),
     }
 }
+#[derive(Serialize, Deserialize)]
+struct ExtractionCheckpoint {
+    format: u32,
+    stamp: String,
+    source_fingerprint: Option<String>,
+    client: ClientIdentity,
+    decoded_run: String,
+    decryption_sha256: String,
+    candidate: Option<CheckpointCatalogue>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CheckpointCatalogue {
+    run: String,
+    sha256: String,
+    revision: String,
+    previous_sha256: Option<String>,
+}
+
+fn checkpoint_path(store: &Path, i: &Installation) -> PathBuf {
+    store
+        .join("work")
+        .join(format!("resume-{}.json", key(&i.root)))
+}
+
+fn save_checkpoint(
+    store: &Path,
+    i: &Installation,
+    checkpoint: &ExtractionCheckpoint,
+) -> Result<()> {
+    crate::engine_ini::storage::atomic_replace(
+        &checkpoint_path(store, i),
+        &serde_json::to_vec(checkpoint)?,
+        None,
+    )?;
+    Ok(())
+}
+
+fn read_checkpoint(store: &Path, i: &Installation, build: &str) -> Option<ExtractionCheckpoint> {
+    if i.profile.is_some() {
+        return None;
+    }
+    let bytes = read(&checkpoint_path(store, i), 16 * 1024).ok()?;
+    let checkpoint: ExtractionCheckpoint = serde_json::from_slice(&bytes).ok()?;
+    (checkpoint.format == 1
+        && checkpoint.stamp == i.stamp
+        && checkpoint.client.version == build
+        && i.client
+            .as_ref()
+            .is_none_or(|client| *client == checkpoint.client)
+        && valid_run(&checkpoint.decoded_run))
+    .then_some(checkpoint)
+}
+
+fn valid_run(run: &str) -> bool {
+    run.len() == 32 && run.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn resume_decoded(
+    store: &Path,
+    checkpoint: &ExtractionCheckpoint,
+    control: &mut Control<'_>,
+) -> Result<PathBuf> {
+    let dir = store
+        .join("work")
+        .join(&checkpoint.decoded_run)
+        .join("decoded");
+    let prepared = Prepared::open(&dir)?;
+    if !prepared.root.starts_with(store.canonicalize()?)
+        || prepared.report_sha256 != checkpoint.decryption_sha256
+    {
+        return Err("Saved decryption report changed".into());
+    }
+    // Check once before reuse, so a damaged cache falls back to fresh reading
+    // instead of repeatedly failing at the same normalization step.
+    for file in prepared.report.files {
+        control.check()?;
+        let path = dir.join(Path::new(&file.path).with_extension("bin"));
+        if !path.canonicalize()?.starts_with(&prepared.root)
+            || fs::metadata(&path)?.len() != file.bytes as u64
+            || hash_inner(&path, control)? != file.output_sha256
+        {
+            return Err("Saved decrypted file changed".into());
+        }
+    }
+    Ok(dir)
+}
+
+fn resume_candidate(
+    store: &Path,
+    i: &Installation,
+    run: &str,
+    checkpoint: &ExtractionCheckpoint,
+    revision: &str,
+    control: &mut Control<'_>,
+) -> Result<Option<Catalogue>> {
+    let Some(candidate) = checkpoint.candidate.as_ref().filter(|c| {
+        valid_run(&c.run)
+            && c.revision == revision
+            && c.previous_sha256.as_ref() == i.catalogue.as_ref().map(|old| &old.sha256)
+    }) else {
+        return Ok(None);
+    };
+    let source = catalogue_path(store, &candidate.run);
+    let output = catalogue_path(store, run);
+    if !source.canonicalize()?.starts_with(store.canonicalize()?)
+        || catalogue_identity(&source)? != checkpoint.client
+    {
+        return Err("Saved catalogue identity changed".into());
+    }
+    let result = copy(&source, &output, control).and_then(|sha256| {
+        if sha256 != candidate.sha256 {
+            return Err("Saved catalogue checksum mismatch".into());
+        }
+        Ok(Some(Catalogue {
+            path: output.clone(),
+            sha256,
+            client: checkpoint.client.clone(),
+            origin: Origin::Local,
+            stale: false,
+            installation: i.id.clone(),
+            stamp: i.stamp.clone(),
+            source_fingerprint: checkpoint.source_fingerprint.clone(),
+        }))
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(output);
+    }
+    result
+}
+
+fn check_extraction_stamp(i: &Installation) -> std::result::Result<(), Failure> {
+    let stamp = stamp_installation(i).map_err(|e| failure(FailureKind::SourceChanged, e))?;
+    if stamp != i.stamp {
+        return Err(failure(
+            FailureKind::SourceChanged,
+            "Client changed while extracting",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_extraction_sources(
+    i: &Installation,
+    block: &'static str,
+    control: &mut Control<'_>,
+) -> std::result::Result<game_data::Inventory, Failure> {
+    // Check Steam and archive metadata first, so an update aborts before
+    // we spend time hashing the installation.
+    check_extraction_stamp(i)?;
+    let inventory = control
+        .measure(block, i.root.to_str(), 1, |control| {
+            game_data::inventory_with_control(&i.root, control)
+        })
+        .map_err(|e| classify(FailureKind::SourceChanged, e))?;
+    if !inventory.problems.is_empty() {
+        return Err(failure(
+            FailureKind::Container,
+            inventory.problems.join("; "),
+        ));
+    }
+    check_extraction_stamp(i)?;
+    Ok(inventory)
+}
+
 pub(super) fn build(
     store: &Path,
     i: &Installation,
@@ -579,24 +744,9 @@ pub(super) fn build(
                     ));
                 }
             };
-        let initial_stamp =
-            stamp_installation(i).map_err(|e| failure(FailureKind::SourceChanged, e))?;
-        if initial_stamp != i.stamp {
-            return Err(failure(
-                FailureKind::SourceChanged,
-                "Selected inputs changed before extraction",
-            ));
-        }
-        let before = control
-            .measure("inventory.before", i.root.to_str(), 1, |control| {
-                game_data::inventory_with_control(&i.root, control)
-            })
-            .map_err(|e| classify(FailureKind::Container, e))?;
-        if !before.problems.is_empty() {
-            return Err(failure(FailureKind::Container, before.problems.join("; ")));
-        }
-        // A legacy or metadata-changed catalogue may only need verification.
-        // This full inventory is reached exclusively after the launch button.
+        check_extraction_stamp(i)?;
+        // Previously published catalogues without a current proof can still be
+        // verified without a new export. Fresh imports skip this early read.
         if i.profile.is_none()
             && let Some(previous) = &i.catalogue
             && (previous.stamp != i.stamp
@@ -606,32 +756,95 @@ pub(super) fn build(
                     .is_some_and(|p| p.starts_with("content-v1:")))
             && client.as_ref() == Some(&previous.client)
             && cached(store, previous, control).is_ok()
-            && same_content(previous, &before).map_err(|e| classify(FailureKind::Storage, e))?
-            && stamp_installation(i).map_err(|e| failure(FailureKind::SourceChanged, e))? == i.stamp
         {
-            let mut verified = previous.clone();
-            verified.stamp = i.stamp.clone();
-            verified.stale = false;
-            verified.source_fingerprint =
-                Some(content_fingerprint(&before).map_err(|e| classify(FailureKind::Storage, e))?);
-            return Ok(verified);
+            let inventory = verify_extraction_sources(i, "inventory.reuse", control)?;
+            if same_content(previous, &inventory).map_err(|e| classify(FailureKind::Storage, e))? {
+                let mut verified = previous.clone();
+                verified.stamp = i.stamp.clone();
+                verified.stale = false;
+                verified.source_fingerprint = Some(
+                    content_fingerprint(&inventory)
+                        .map_err(|e| failure(FailureKind::Storage, e))?,
+                );
+                return Ok(verified);
+            }
         }
+        let revision = format!(
+            "{}:{}",
+            schema_token(i),
+            game_data::target_export::reader_revision()
+        );
+        let mut checkpoint = read_checkpoint(store, i, &steam.build_id);
+        let mut verified_fingerprint = None;
+        if let Some(expected) = checkpoint
+            .as_ref()
+            .and_then(|saved| saved.source_fingerprint.as_ref())
+        {
+            let inventory = verify_extraction_sources(i, "inventory.resume", control)?;
+            let fingerprint =
+                content_fingerprint(&inventory).map_err(|e| failure(FailureKind::Storage, e))?;
+            if *expected == fingerprint {
+                verified_fingerprint = Some(fingerprint);
+            } else {
+                checkpoint = None;
+            }
+        }
+        if let Some(saved) = &checkpoint {
+            let resumed = control.measure("catalogue.resume_candidate", None, 1, |control| {
+                resume_candidate(store, i, run, saved, &revision, control)
+            });
+            control
+                .check()
+                .map_err(|e| failure(FailureKind::Cancelled, e))?;
+            if let Ok(Some(mut catalogue)) = resumed {
+                let fingerprint = if let Some(fingerprint) = verified_fingerprint {
+                    check_extraction_stamp(i)?;
+                    fingerprint
+                } else {
+                    let inventory = verify_extraction_sources(i, "inventory.after", control)?;
+                    content_fingerprint(&inventory).map_err(|e| failure(FailureKind::Storage, e))?
+                };
+                catalogue.source_fingerprint = Some(fingerprint);
+                client = Some(catalogue.client.clone());
+                return Ok(catalogue);
+            }
+        }
+
         fs::create_dir_all(work.parent().unwrap()).map_err(|e| failure(FailureKind::Storage, e))?;
-        let read = game_data::reader::read_client(
-            &paks(&i.root).map_err(|e| failure(FailureKind::Container, e))?,
-            archive_key,
-            &material,
-            &work,
-            control,
-        )
-        .map_err(|e| classify(FailureKind::Container, e))?;
-        if !work.join("decoded/decryption.json").is_file() {
-            return Err(classify(FailureKind::Coverage, read.errors.join("; ")));
-        }
-        let region = client_distribution(&work).map_err(|e| failure(FailureKind::Identity, e))?;
-        let verified = ClientIdentity {
-            version: steam.build_id,
-            region: region.into(),
+        let prepared = checkpoint.as_ref().and_then(|saved| {
+            control
+                .measure("catalogue.resume_decoded", None, 1, |control| {
+                    resume_decoded(store, saved, control)
+                })
+                .ok()
+        });
+        control
+            .check()
+            .map_err(|e| failure(FailureKind::Cancelled, e))?;
+        let (prepared, verified) = if let Some(prepared) = prepared {
+            fs::create_dir(&work).map_err(|e| failure(FailureKind::Storage, e))?;
+            (prepared, checkpoint.as_ref().unwrap().client.clone())
+        } else {
+            checkpoint = None;
+            let read = game_data::reader::read_client(
+                &paks(&i.root).map_err(|e| failure(FailureKind::Container, e))?,
+                archive_key,
+                &material,
+                &work,
+                control,
+            )
+            .map_err(|e| classify(FailureKind::Container, e))?;
+            let prepared = work.join("decoded");
+            if !prepared.join("decryption.json").is_file() {
+                return Err(classify(FailureKind::Coverage, read.errors.join("; ")));
+            }
+            let region =
+                client_distribution(&work).map_err(|e| failure(FailureKind::Identity, e))?;
+            let verified = ClientIdentity {
+                version: steam.build_id,
+                region: region.into(),
+            };
+            (prepared, verified)
         };
         if profile.client.as_ref().is_some_and(|c| c != &verified)
             || client.as_ref().is_some_and(|c| c != &verified)
@@ -642,11 +855,33 @@ pub(super) fn build(
             ));
         }
         client = Some(verified.clone());
+        if stamp_installation(i).map_err(|e| failure(FailureKind::SourceChanged, e))? != i.stamp {
+            return Err(failure(
+                FailureKind::SourceChanged,
+                "Client changed while reading tables",
+            ));
+        }
+        if checkpoint.is_none()
+            && i.profile.is_none()
+            && let Ok(decoded) = Prepared::open(&prepared)
+        {
+            let saved = ExtractionCheckpoint {
+                format: 1,
+                stamp: i.stamp.clone(),
+                source_fingerprint: None,
+                client: verified.clone(),
+                decoded_run: run.to_owned(),
+                decryption_sha256: decoded.report_sha256,
+                candidate: None,
+            };
+            let _ = save_checkpoint(store, i, &saved);
+            checkpoint = Some(saved);
+        }
         let mut request = catalogue_request(
             store,
             profile,
             &verified,
-            &work.join("decoded"),
+            &prepared,
             &manifest_path,
             control,
         )
@@ -680,32 +915,36 @@ pub(super) fn build(
             serde_json::to_vec_pretty(&summary).map_err(|e| failure(FailureKind::Storage, e))?,
         )
         .map_err(|e| failure(FailureKind::Storage, e))?;
-        let after = control
-            .measure("inventory.after", i.root.to_str(), 1, |control| {
-                game_data::inventory_with_control(&i.root, control)
-            })
-            .map_err(|e| classify(FailureKind::SourceChanged, e))?;
-        if after.problems != before.problems
-            || content_fingerprint(&before).map_err(|e| failure(FailureKind::SourceChanged, e))?
-                != content_fingerprint(&after).map_err(|e| failure(FailureKind::SourceChanged, e))?
-            || stamp_installation(i).map_err(|e| failure(FailureKind::SourceChanged, e))? != i.stamp
-        {
+        let sha256 = hash(&output, control).map_err(|e| classify(FailureKind::Storage, e))?;
+        check_extraction_stamp(i)?;
+        if let Some(mut saved) = checkpoint {
+            saved.candidate = Some(CheckpointCatalogue {
+                run: run.to_owned(),
+                sha256: sha256.clone(),
+                revision,
+                previous_sha256: i.catalogue.as_ref().map(|old| old.sha256.clone()),
+            });
+            let _ = save_checkpoint(store, i, &saved);
+        }
+        let inventory = verify_extraction_sources(i, "inventory.after", control)?;
+        let source_fingerprint =
+            content_fingerprint(&inventory).map_err(|e| failure(FailureKind::Storage, e))?;
+        if verified_fingerprint.is_some_and(|previous| previous != source_fingerprint) {
+            let _ = fs::remove_file(checkpoint_path(store, i));
             return Err(failure(
                 FailureKind::SourceChanged,
                 "Client changed while extracting",
             ));
         }
         Ok(Catalogue {
-            sha256: hash(&output, control).map_err(|e| classify(FailureKind::Storage, e))?,
+            sha256,
             path: output,
             client: verified,
             origin: Origin::Local,
             stale: false,
             installation: i.id.clone(),
             stamp: i.stamp.clone(),
-            source_fingerprint: Some(
-                content_fingerprint(&before).map_err(|e| classify(FailureKind::Storage, e))?,
-            ),
+            source_fingerprint: Some(source_fingerprint),
         })
     })();
     let state = if result.is_ok() {
@@ -1211,6 +1450,203 @@ mod tests {
                 stamp_with_manifest(&root, None, Some(&manifest)).unwrap()
             );
         }
+    }
+    #[test]
+    fn completed_candidate_resumes_after_launch_without_reopening_the_archives() {
+        let f = Fixture::new();
+        let (root, manifest) = steam_fixture(&f);
+        let store = f.0.join("game-data");
+        fs::create_dir_all(store.join("work")).unwrap();
+        fs::create_dir_all(store.join("catalogues")).unwrap();
+        let candidate = cache(&store);
+        let old_run = "a".repeat(32);
+        let next_run = "b".repeat(32);
+        fs::rename(&candidate.path, catalogue_path(&store, &old_run)).unwrap();
+        let i = Installation {
+            id: key(&root),
+            stamp: stamp(&root, None).unwrap(),
+            root,
+            profile: None,
+            manifest: None,
+            client: Some(candidate.client.clone()),
+            consent: Consent::Accepted,
+            consent_stamp: None,
+            catalogue: None,
+            failure: None,
+            report: None,
+            waiting_schema: false,
+            attempted_schema: None,
+        };
+        let source_fingerprint =
+            content_fingerprint(&game_data::inventory(&i.root).unwrap()).unwrap();
+        let revision = format!(
+            "{}:{}",
+            schema_token(&i),
+            game_data::target_export::reader_revision()
+        );
+        let checkpoint = ExtractionCheckpoint {
+            format: 1,
+            stamp: i.stamp.clone(),
+            source_fingerprint: None,
+            client: candidate.client,
+            decoded_run: old_run.clone(),
+            decryption_sha256: String::new(),
+            candidate: Some(CheckpointCatalogue {
+                run: old_run.clone(),
+                sha256: candidate.sha256.clone(),
+                revision: revision.clone(),
+                previous_sha256: None,
+            }),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut progress = |_| {};
+        let mut events = Vec::new();
+        let mut timing = |e| events.push(e);
+        let fresh = build(
+            &store,
+            &i,
+            &"f".repeat(32),
+            &mut Control::new(&cancel, &mut progress).with_timing(&mut timing),
+        );
+        assert!(fresh.is_err());
+        assert!(events.iter().any(|e| e.block == "archives.read"));
+        assert!(!events.iter().any(|e| e.block.starts_with("inventory.")));
+        save_checkpoint(&store, &i, &checkpoint).unwrap();
+        write_manifest(&manifest, "123", "456", "english", "999");
+        let cancel = AtomicBool::new(false);
+        let mut progress = |_| {};
+        let mut control = Control::new(&cancel, &mut progress);
+        // The fixture only contains an inventory file, not a readable archive.
+        let result = build(&store, &i, &next_run, &mut control)
+            .map_err(|e| e.failure.detail)
+            .unwrap();
+        assert_eq!(result.catalogue.path, catalogue_path(&store, &next_run));
+        assert_eq!(result.catalogue.sha256, candidate.sha256);
+        assert_eq!(
+            result.catalogue.source_fingerprint,
+            Some(source_fingerprint)
+        );
+        assert!(read_checkpoint(&store, &i, "124").is_none());
+        assert!(
+            resume_candidate(
+                &store,
+                &i,
+                &"c".repeat(32),
+                &checkpoint,
+                "changed-reader",
+                &mut control
+            )
+            .unwrap()
+            .is_none()
+        );
+
+        // Preserve the SQLite identity but change its bytes.
+        let db = rusqlite::Connection::open(catalogue_path(&store, &old_run)).unwrap();
+        db.execute_batch("CREATE TABLE changed(value INTEGER);")
+            .unwrap();
+        drop(db);
+        let corrupt_run = "d".repeat(32);
+        assert!(
+            resume_candidate(
+                &store,
+                &i,
+                &corrupt_run,
+                &checkpoint,
+                &revision,
+                &mut control
+            )
+            .is_err()
+        );
+        assert!(!catalogue_path(&store, &corrupt_run).exists());
+    }
+    #[test]
+    fn decrypted_checkpoint_rejects_a_modified_payload_before_reuse() {
+        let f = Fixture::new();
+        let run = "e".repeat(32);
+        let decoded = f.0.join("work").join(&run).join("decoded");
+        fs::create_dir_all(&decoded).unwrap();
+        let path = decoded.join("Skill.bin");
+        let bytes = b"saved rows";
+        fs::write(&path, bytes).unwrap();
+        let hash = hex::encode(Sha256::digest(bytes));
+        let report = game_data::assets::Decryption {
+            payload_stage: Some("decrypted".into()),
+            protection: Some(game_data::schema_set::PROTECTION.into()),
+            reader_revision: Some(game_data::schema_set::reader_revision()),
+            app_version: Some("2.0.15".into()),
+            files: vec![game_data::assets::DecodedAsset {
+                path: "Skill.dat".into(),
+                source_sha256: hash.clone(),
+                output_sha256: hash,
+                family: "table".into(),
+                bytes: bytes.len(),
+            }],
+            errors: vec![],
+        };
+        let report = serde_json::to_vec(&report).unwrap();
+        fs::write(decoded.join("decryption.json"), &report).unwrap();
+        let checkpoint = ExtractionCheckpoint {
+            format: 1,
+            stamp: "stamp".into(),
+            source_fingerprint: None,
+            client: ClientIdentity {
+                version: "123".into(),
+                region: "global".into(),
+            },
+            decoded_run: run,
+            decryption_sha256: hex::encode(Sha256::digest(&report)),
+            candidate: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let mut progress = |_| {};
+        let mut control = Control::new(&cancel, &mut progress);
+        assert_eq!(
+            resume_decoded(&f.0, &checkpoint, &mut control).unwrap(),
+            decoded
+        );
+        fs::write(path, b"other rows").unwrap();
+        assert!(resume_decoded(&f.0, &checkpoint, &mut control).is_err());
+    }
+    #[test]
+    fn final_extraction_check_ignores_launch_but_rejects_depot_and_archive_changes() {
+        let f = Fixture::new();
+        let (root, manifest) = steam_fixture(&f);
+        let i = Installation {
+            id: key(&root),
+            stamp: stamp(&root, None).unwrap(),
+            root,
+            profile: None,
+            manifest: None,
+            client: None,
+            catalogue: None,
+            report: None,
+            failure: None,
+            consent: Consent::Accepted,
+            consent_stamp: None,
+            waiting_schema: false,
+            attempted_schema: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let mut events = Vec::new();
+        let mut progress = |_| {};
+        let mut timing = |e| events.push(e);
+        let mut control = Control::new(&cancel, &mut progress).with_timing(&mut timing);
+        write_manifest(&manifest, "123", "456", "english", "999");
+        assert!(verify_extraction_sources(&i, "inventory.after", &mut control).is_ok());
+        write_manifest(&manifest, "124", "456", "english", "999");
+        assert!(verify_extraction_sources(&i, "inventory.after", &mut control).is_err());
+        write_manifest(&manifest, "123", "789", "english", "999");
+        assert!(verify_extraction_sources(&i, "inventory.after", &mut control).is_err());
+        write_manifest(&manifest, "123", "456", "english", "999");
+        fs::write(i.root.join("Content/Paks/test.pak"), b"different archives").unwrap();
+        assert!(verify_extraction_sources(&i, "inventory.after", &mut control).is_err());
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.block == "inventory.after" && e.duration_us.is_some())
+                .count(),
+            1
+        );
     }
     #[test]
     fn legacy_catalogue_proof_survives_launch_but_rejects_changed_archive_bytes() {

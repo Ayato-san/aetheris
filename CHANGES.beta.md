@@ -11,6 +11,12 @@
 
 ### Modify
 
+- Extraction locale : un seul inventaire complet des archives à la fin
+  d’une extraction neuve, après vérification rapide de l’installation Steam.
+
+- Extraction locale : au clic de relance, reprise du catalogue construit ou
+  des tables déjà déchiffrées si l’installation est toujours identique.
+
 - Calcul des empreintes du catalogue accéléré par réutilisation des preuves des
   lignes sources partagées et des tampons de chemins de traduction, avec les
   mêmes empreintes de contenu et de traduction.
@@ -20,11 +26,11 @@
 - Extraction locale : lancer le jeu pendant l’import ne bloque plus la
   publication lorsque Steam modifie uniquement ses informations de suivi.
 
-- Catalogue local : un nouveau build Steam peut être extrait avec le même
-  exécutable lorsque ses tables correspondent aux formats pris en charge.
-
 - Extraction locale : prise en charge des blocs compressés à préfixe court
   dans les tables et les traductions.
+
+- Catalogue local : un nouveau build Steam peut être extrait avec le même
+  exécutable lorsque ses tables correspondent aux formats pris en charge.
 
 - Historique des combats : les variantes regroupées conservent uniquement les
   identifiants réellement observés dans la fenêtre sélectionnée, même sans

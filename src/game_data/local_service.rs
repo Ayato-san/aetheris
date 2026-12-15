@@ -379,10 +379,7 @@ fn remember_activation(store: &Path, prefs: &mut Preferences, cache: &Catalogue)
     // Only the published database survives a successful import.
     // Drop per-installation candidates that cleanup will remove.
     for i in prefs.installations.values_mut() {
-        if i.catalogue
-            .as_ref()
-            .is_some_and(|c| c.installation == cache.installation && c.sha256 == cache.sha256)
-        {
+        if i.id == cache.installation {
             i.catalogue = Some(cache.clone());
         } else {
             i.catalogue = None;
@@ -716,7 +713,6 @@ fn run(
                             match result {
                                 Ok(built) if i.accepted() && built.catalogue.stamp == i.stamp => {
                                     i.client = Some(built.client);
-                                    i.catalogue = Some(built.catalogue.clone());
                                     i.failure = None;
                                     i.waiting_schema = false;
                                     i.report = Some(built.report);
@@ -1166,7 +1162,7 @@ mod tests {
             client: Some(candidate.client.clone()),
             consent: Consent::Accepted,
             consent_stamp: Some(candidate.stamp.clone()),
-            catalogue: Some(candidate.clone()),
+            catalogue: None,
             failure: None,
             report: Some(store.join("reports/old.json")),
             waiting_schema: false,
@@ -1175,7 +1171,10 @@ mod tests {
         let mut other = installation.clone();
         other.root = root.join("other-client");
         other.id = key(&other.root);
-        other.catalogue.as_mut().unwrap().installation = other.id.clone();
+        other.catalogue = Some(Catalogue {
+            installation: other.id.clone(),
+            ..candidate
+        });
         let other_id = other.id.clone();
         let mut prefs = Preferences {
             selected: Some(installation.id.clone()),
