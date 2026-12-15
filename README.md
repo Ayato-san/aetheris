@@ -338,8 +338,9 @@ builds de production exigent un ZIP signé complet.
 
 Le [socle du catalogue des données du jeu](docs/game-data.md) fournit un outil
 d’inventaire et les premières primitives de décodage et de stockage SQLite.
-L’extraction du client et son intégration dans l’application restent en cours ;
-aucun catalogue réel n’est encore fourni.
+Aetheris construit le catalogue local à partir des fichiers du jeu. Un nouveau build
+Steam reste analysable avec le même exécutable lorsque ses formats sont pris en
+charge. L’extraction commence sur action du joueur.
 
 - [src/capture/](src/capture/) : acquisition native, service Windows et IPC local ;
 - [src/combat_debug/](src/combat_debug/) : import PCAPNG, analyse conservatrice et SQLite en debug ;

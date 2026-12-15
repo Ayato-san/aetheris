@@ -1,8 +1,12 @@
 //! Compiled bootstrap for the client already validated by #41–43. Players do
 //! not supply maintainer profiles. Bootstrap keys are candidates, authenticated
-//! against the selected archives by the reader; schema compatibility stays exact.
+//! against the selected archives by the reader; new builds can reuse verified table formats.
 use super::*;
-use crate::game_data::schema_set::SchemaSet;
+use crate::game_data::{
+    reader::Control,
+    schema_set::{Entry, InputStage, Prepared, SchemaSet},
+    usmap::Mapping,
+};
 const BUILD: &str = "26581260";
 const MATERIAL: &[u8; 64] = include_bytes!("../../resources/game-data/steam-26581260.reader");
 const MAPPING: &[u8] = include_bytes!("../../resources/game-data/steam-26581260.usmap");
@@ -17,6 +21,7 @@ const SCHEMA_27137957: &[u8] =
 
 pub(super) fn schema_revision() -> String {
     let mut hash = Sha256::new();
+    hash.update(b"local-format-selection-v1");
     hash.update(SCHEMA);
     hash.update(SCHEMA_27056241);
     hash.update(SCHEMA_27137957);
@@ -50,7 +55,160 @@ pub(super) fn schemas(
         return Err("Integrated mapping checksum mismatch".into());
     }
     // Builds can share a mapping while declaring different paths and identities.
-    let path = store.join("reader").join(&set.mapping_sha256).join(&set.id);
+    Ok(Some(materialize(store, set, schema_bytes, mapping_bytes)?))
+}
+
+/// Match a new Steam build to an existing reviewed format. This only selects
+/// the contract; export still validates all the tables it consumes.
+pub(super) fn schemas_from_format(
+    store: &Path,
+    client: &ClientIdentity,
+    prepared: &Prepared,
+    control: &Control<'_>,
+) -> Result<(PathBuf, PathBuf, SchemaSet)> {
+    let app_version = prepared
+        .report
+        .app_version
+        .as_ref()
+        .ok_or("AppVersion absente des données lues.")?;
+    let contracts = [
+        (SCHEMA_27137957, MAPPING_27056241),
+        (SCHEMA_27056241, MAPPING_27056241),
+        (SCHEMA, MAPPING),
+    ];
+    let mut matched = Vec::new();
+    let mut rejected = Vec::new();
+    for (schema_bytes, mapping_bytes) in contracts {
+        control.check()?;
+        let set = SchemaSet::parse(schema_bytes)?;
+        if !set
+            .compatible_clients
+            .iter()
+            .any(|c| c.region == client.region)
+        {
+            continue;
+        }
+        let result = check_anchors(&set, mapping_bytes, prepared, control);
+        control.check()?;
+        if let Err(error) = result {
+            rejected.push(format!("{} : {error}", set.id));
+            continue;
+        }
+        matched.push((set, mapping_bytes));
+    }
+    let Some((first, _)) = matched.first() else {
+        return Err(if rejected.is_empty() {
+            format!(
+                "Aucun format pris en charge pour la distribution {}.",
+                client.region
+            )
+        } else {
+            format!(
+                "Format des tables non pris en charge : {}",
+                rejected.join(" ; ")
+            )
+        }
+        .into());
+    };
+    if matched
+        .iter()
+        .any(|(set, _)| set.mapping_sha256 != first.mapping_sha256)
+    {
+        let mut distinguished = Vec::new();
+        for (set, bytes) in matched {
+            if matches_discriminator(&set, bytes, prepared, control)? {
+                distinguished.push((set, bytes));
+            }
+        }
+        match distinguished.first() {
+            Some((first, _)) if distinguished.iter().all(|(set, _)| set.mapping_sha256 == first.mapping_sha256) => {
+                matched = distinguished;
+            }
+            _ => return Err(
+                "Les tables Item et Skill reconnaissent plusieurs mappings. BMShopGoods.dat et InputEvent.dat ne permettent pas de les départager.".into()
+            ),
+        }
+    }
+    // With equivalent mappings, prefer the observed AppVersion. A tied
+    // candidate keeps the most recent reviewed contract (iteration order).
+    let selected = matched
+        .iter()
+        .position(|(set, _)| set.app_version.as_ref() == Some(app_version))
+        .unwrap_or(0);
+    let (mut set, mapping_bytes) = matched.swap_remove(selected);
+    set.compatible_clients.push(client.clone());
+    set.app_version = Some(app_version.clone());
+    let schema_bytes = serde_json::to_vec(&set)?;
+    materialize(store, set, &schema_bytes, mapping_bytes)
+}
+
+fn check_anchors(
+    set: &SchemaSet,
+    mapping_bytes: &[u8],
+    prepared: &Prepared,
+    control: &Control<'_>,
+) -> Result<()> {
+    let item = set
+        .entries
+        .iter()
+        .find_map(|(path, entry)| match entry {
+            Entry::Table { row_struct, .. } if row_struct == "ItemTableItem" => {
+                path.strip_suffix("/Item.dat")
+            }
+            _ => None,
+        })
+        .ok_or("Table de référence Item absente du contrat.")?;
+    let mapping = Mapping::parse(mapping_bytes)?;
+    for (name, structure) in [("Item", "ItemTableItem"), ("Skill", "SkillTableItem")] {
+        control.check()?;
+        let path = format!("{item}/{name}.dat");
+        if !matches!(set.entries.get(&path), Some(Entry::Table { row_struct, .. }) if row_struct == structure)
+        {
+            return Err(format!("{path} : contrat de la table absent ou incompatible.").into());
+        }
+        check_table(set, &mapping, prepared, &path)?;
+    }
+    Ok(())
+}
+
+fn matches_discriminator(
+    set: &SchemaSet,
+    mapping_bytes: &[u8],
+    prepared: &Prepared,
+    control: &Control<'_>,
+) -> Result<bool> {
+    // These two tables changed layout between the embedded 2.0.11 and
+    // 2.0.14 mappings while Item and Skill stayed compatible with both.
+    let mapping = Mapping::parse(mapping_bytes)?;
+    for path in set.entries.keys().filter(|path| {
+        path.ends_with("/Table/BMShopGoods.dat") || path.ends_with("/Table/InputEvent.dat")
+    }) {
+        control.check()?;
+        if check_table(set, &mapping, prepared, path).is_ok() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn check_table(set: &SchemaSet, mapping: &Mapping, prepared: &Prepared, path: &str) -> Result<()> {
+    prepared
+        .read(path, true)
+        .and_then(|bytes| set.decode(mapping, path, InputStage::Decrypted, &bytes, None))
+        .map_err(|error| format!("{path} : {error}"))?;
+    Ok(())
+}
+
+fn materialize(
+    store: &Path,
+    set: SchemaSet,
+    schema_bytes: &[u8],
+    mapping_bytes: &[u8],
+) -> Result<(PathBuf, PathBuf, SchemaSet)> {
+    let path = store
+        .join("reader")
+        .join(&set.mapping_sha256)
+        .join(hex::encode(Sha256::digest(schema_bytes)));
     std::fs::create_dir_all(&path)?;
     fn ensure(path: &Path, bytes: &[u8]) -> Result<()> {
         if std::fs::metadata(path)
@@ -66,7 +224,7 @@ pub(super) fn schemas(
     let mapping = path.join("mapping.usmap");
     ensure(&schema, schema_bytes)?;
     ensure(&mapping, mapping_bytes)?;
-    Ok(Some((schema, mapping, set)))
+    Ok((schema, mapping, set))
 }
 
 #[cfg(test)]

@@ -151,6 +151,21 @@ plus haut. CUE4Parse et son correctif C# ne sont pas exécutés : le lecteur Rus
 borne la valeur absolue des longueurs signées et vérifie leur multiplication,
 leur terminaison et les octets restants avant allocation/lecture.
 
+### Sélection automatique pour un nouveau build Steam
+
+Les identités du contrat embarqué restent les références de validation. Le
+parcours local peut rattacher un contrat à un nouveau build en vérifiant la
+distribution et en décodant les tables de référence Item et Skill, avec
+contrôle de provenance, de version et de colonnes. En cas de correspondance
+entre plusieurs mappings distincts, les tables BMShopGoods et InputEvent
+permettent de les départager si elles désignent un même mapping. Le lecteur
+signale les cas ambigus. Le
+contrat de la tentative enregistre le build et le contexte AppVersion observés.
+Le normaliseur continue de vérifier les autres tables utilisées et les
+localisations. Les commandes de diagnostic qui reçoivent un contrat explicite
+continuent de vérifier la déclaration d’identité de ce contrat. Voir
+[l’ADR 0013](adr/0013-catalogue-local-des-donnees-du-jeu.md).
+
 ### Identité et couverture retenues
 
 Le build Steam **26581260** est celui du manifeste fourni, rattaché aux archives

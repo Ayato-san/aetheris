@@ -38,10 +38,26 @@ pas la distribution.
 Le mapping et le schéma sont préparés automatiquement sous `game-data/reader/`
 à partir des ressources intégrées au binaire. Ils ne dépendent pas de fichiers
 présents sur le poste du développeur. Aucun téléchargement n’est nécessaire pour
-le build initial. Les nouveaux schémas sont livrés avec les versions du lecteur. Les éléments cryptographiques intégrés sont des candidats vérifiés sur
-les archives sélectionnées ; un client incompatible avec ces éléments reste
-refusé. Chaque lecture reconstruit ses clés de contenu et son contexte AppVersion.
-Aucun schéma d’un autre build n’est utilisé en repli.
+le build initial. Les éléments cryptographiques intégrés sont des candidats
+vérifiés sur les archives sélectionnées. Chaque lecture reconstruit ses clés de
+contenu et son contexte AppVersion.
+
+Pour un build Steam inédit, le parcours automatique recherche un format
+embarqué à partir de la distribution vérifiée et des tables d’objets et de
+compétences. Il contrôle leurs chemins, leur provenance et leurs contrats de
+décodage. Si ces tables correspondent à plusieurs mappings, les formats connus
+de BMShopGoods et InputEvent servent à les départager. AppVersion sert de contexte cryptographique et aide à choisir entre
+contrats partageant le même mapping. Le rapport et le catalogue portent le build
+réel. Chaque table exportée reste soumise à son contrat de colonnes et à la
+validation du pipeline. Un format inconnu ou un mapping ambigu est signalé, et
+le dernier catalogue cohérent reste disponible en cas d’échec.
+
+Le 11 décembre 2026, le chemin automatique a normalisé les tables réelles
+d’une copie AppVersion `2.0.11` avec un manifeste de test au build inédit
+`99999999`. SQLite a validé le catalogue de 9 452 objets et son identité.
+Cet essai ne valide pas le client `27227437`. Sa trace Windows signale des
+échecs en amont à l’étape de déchiffrement, dont `Skill.dat` et les huit
+fichiers de traduction des tables de jeu.
 
 Les profils JSON restent un mécanisme interne de test/mainteneur pour fournir
 explicitement d’autres entrées au moteur. Ils ne font pas partie du parcours de

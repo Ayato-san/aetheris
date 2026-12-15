@@ -158,6 +158,10 @@ _Avoid_: Historique détaillé des modifications, date de création de l'objet
 Catalogue des données du jeu disponible sur le PC du joueur, alimenté par l’extraction de son client Aion 2 et, à terme, par des modifications obtenues auprès du serveur central.
 _Avoid_: Catalogue préconstruit fourni avec Aetheris
 
+**Build Steam du jeu**:
+Identifiant de l’installation Aion 2 fourni par Steam et conservé dans la provenance du catalogue.
+_Avoid_: Version du format des tables, AppVersion
+
 **Contribution d’extraction**:
 Données extraites par un client Aetheris pour une version du jeu et transmises au serveur central afin que les autres clients puissent en bénéficier.
 _Avoid_: Envoi des archives du jeu, synchronisation des données personnelles du joueur

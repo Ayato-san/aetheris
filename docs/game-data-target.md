@@ -90,7 +90,9 @@ comparaisons de builds sont séparées des tables métier ; les migrations de
 schéma de développement ont été retirées. Les images Unreal, certaines unités,
 relations, probabilités et correspondances de rareté restent à interpréter ou
 à extraire selon la famille et sont signalées comme telles. La réussite structurelle ne vaut
-pas déclaration générale de compatibilité version/région.
+pas déclaration générale de compatibilité. Le numéro Steam identifie les données
+sources. Un nouveau build peut réutiliser les contrats de table connus après
+vérification de la distribution et du format [selon l’ADR 0013](adr/0013-catalogue-local-des-donnees-du-jeu.md).
 
 Après objets et compétences, l'ordre proposé par [#75](game-data-sources.md) est
 #79 (recettes/quêtes), #80 (exploits/titres/pass/ravitaillement), #82

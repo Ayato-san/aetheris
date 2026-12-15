@@ -192,13 +192,16 @@ impl Context {
         if verified != payload {
             return Err(invalid("payload changed while reading selected client").into());
         }
-        let Data::Table(rows) = self.set.decode(
-            mapping,
-            &path,
-            InputStage::Decrypted,
-            payload,
-            Some(&self.client),
-        )?
+        let Data::Table(rows) = self
+            .set
+            .decode(
+                mapping,
+                &path,
+                InputStage::Decrypted,
+                payload,
+                Some(&self.client),
+            )
+            .map_err(|error| invalid(format!("{path}: {error}")))?
         else {
             unreachable!()
         };

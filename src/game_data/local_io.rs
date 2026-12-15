@@ -3,7 +3,7 @@ use super::*;
 use crate::game_data::{
     self, discovery,
     reader::{Control, Phase},
-    schema_set::{Entry, SchemaSet},
+    schema_set::{Entry, Prepared, SchemaSet},
     target_export::pipeline,
 };
 use std::{
@@ -334,27 +334,25 @@ fn schemas(
     store: &Path,
     profile: &Profile,
     client: &ClientIdentity,
-) -> Result<(PathBuf, PathBuf, SchemaSet)> {
-    let mut candidates = vec![];
-    if let (Some(schema), Some(mapping)) = (&profile.schema_set, &profile.mapping) {
-        candidates.push((schema.clone(), mapping.clone()));
-    }
-    for (schema, mapping) in candidates {
-        if let Some(set) = read(&schema, 16 * 1024 * 1024)
+) -> Result<Option<(PathBuf, PathBuf, SchemaSet)>> {
+    if let (Some(schema), Some(mapping)) = (&profile.schema_set, &profile.mapping)
+        && let Some(set) = read(schema, 16 * 1024 * 1024)
             .ok()
             .and_then(|b| SchemaSet::parse(&b).ok())
-            && set.require_client(client).is_ok()
-            && read(&mapping, 64 * 1024 * 1024)
-                .ok()
-                .is_some_and(|bytes| hex::encode(Sha256::digest(bytes)) == set.mapping_sha256)
-        {
-            return Ok((schema, mapping, set));
-        }
+        && set.require_client(client).is_ok()
+        && read(mapping, 64 * 1024 * 1024)
+            .ok()
+            .is_some_and(|bytes| hex::encode(Sha256::digest(bytes)) == set.mapping_sha256)
+    {
+        return Ok(Some((schema.clone(), mapping.clone(), set)));
     }
-    if let Some(pair) = builtin::schemas(store, client)? {
-        return Ok(pair);
+    let builtin = builtin::schemas(store, client)?;
+    if builtin.is_none() && (profile.schema_set.is_some() || profile.mapping.is_some()) {
+        return Err(
+            "Le profil de lecture ne fournit pas de schéma et de mapping compatibles.".into(),
+        );
     }
-    Err("No declared schema/mapping pair for selected client".into())
+    Ok(builtin)
 }
 pub(super) fn cached(store: &Path, cache: &Catalogue, control: &mut Control<'_>) -> Result<()> {
     let path = cache.path.canonicalize().map_err(|error| {
@@ -570,9 +568,6 @@ pub(super) fn build(
                 "Selected client and manifest differ",
             ));
         }
-        if let Some(c) = &client {
-            schemas(store, &profile, c).map_err(|e| failure(FailureKind::Schema, e))?;
-        }
         let (archive_key, material) =
             match (&profile.archive_key_file, &profile.manifest_material_file) {
                 (Some(archive), Some(material)) => (
@@ -660,8 +655,9 @@ pub(super) fn build(
             &verified,
             &work.join("decoded"),
             &manifest_path,
+            control,
         )
-        .map_err(|e| failure(FailureKind::Schema, e))?;
+        .map_err(|e| classify(FailureKind::Schema, e))?;
         if request.images.is_none() {
             request.images = Some(
                 extract_images(
@@ -781,8 +777,12 @@ fn catalogue_request(
     client: &ClientIdentity,
     prepared: &Path,
     manifest: &Path,
+    control: &Control<'_>,
 ) -> Result<pipeline::Request> {
-    let (schema, mapping, set) = schemas(store, &profile, client)?;
+    let (schema, mapping, set) = match schemas(store, &profile, client)? {
+        Some(known) => known,
+        None => builtin::schemas_from_format(store, client, &Prepared::open(prepared)?, control)?,
+    };
     let anchors = set
         .entries
         .iter()
@@ -1307,6 +1307,7 @@ mod tests {
             },
             Path::new("prepared"),
             Path::new("appmanifest_3393110.acf"),
+            &Control::new(&AtomicBool::new(false), &mut |_| {}),
         )
         .unwrap();
         assert_eq!(
@@ -1318,6 +1319,118 @@ mod tests {
             "AION2/Content/Data/Table/L10N/fr-FR/L10NString.dat"
         );
     }
+    #[test]
+    fn automatic_request_matches_an_unlisted_build_and_rejects_changed_columns() {
+        let f = Fixture::new();
+        let prepared = f.0.join("prepared");
+        let client = ClientIdentity {
+            version: "99999999".into(),
+            region: "global".into(),
+        };
+        let reference = SchemaSet::parse(include_bytes!(
+            "../../resources/game-data/steam-27137957-global.schemas.json"
+        ))
+        .unwrap();
+        assert!(reference.require_client(&client).is_err());
+        let profile = || Profile {
+            format: 1,
+            client: None,
+            archive_key_file: None,
+            manifest_material_file: None,
+            steam_manifest: None,
+            schema_set: None,
+            mapping: None,
+            locale: locale(),
+            images: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let mut progress = |_| {};
+        let control = Control::new(&cancel, &mut progress);
+        let manifest = f.0.join("appmanifest_3393110.acf");
+        write_manifest(&manifest, &client.version, "1", "french", "1");
+
+        for changed_columns in [false, true] {
+            let mut files = Vec::new();
+            for name in ["Item", "Skill"] {
+                let path = format!("Aion2/Content/Data/Table/{name}.dat");
+                let Entry::Table {
+                    table_version,
+                    column_hashes,
+                    ..
+                } = &reference.entries[&path]
+                else {
+                    unreachable!();
+                };
+                let mut hashes = column_hashes.join(",");
+                if changed_columns && name == "Skill" {
+                    hashes.push_str(",123");
+                }
+                let mut bytes = table_version.to_le_bytes().to_vec();
+                bytes.extend(((hashes.len() + 1) as i32).to_le_bytes());
+                bytes.extend(hashes.bytes());
+                bytes.push(0);
+                bytes.extend(0_i32.to_le_bytes());
+                let output = prepared.join(Path::new(&path).with_extension("bin"));
+                fs::create_dir_all(output.parent().unwrap()).unwrap();
+                fs::write(output, &bytes).unwrap();
+                let hash = hex::encode(Sha256::digest(&bytes));
+                files.push(game_data::assets::DecodedAsset {
+                    path,
+                    source_sha256: hash.clone(),
+                    output_sha256: hash,
+                    family: "table".into(),
+                    bytes: bytes.len(),
+                });
+            }
+            let report = game_data::assets::Decryption {
+                reader_revision: Some(game_data::schema_set::reader_revision()),
+                protection: Some(reference.protection.clone()),
+                payload_stage: Some("decrypted".into()),
+                app_version: Some("2.0.15".into()),
+                files,
+                errors: vec![],
+            };
+            fs::write(
+                prepared.join("decryption.json"),
+                serde_json::to_vec(&report).unwrap(),
+            )
+            .unwrap();
+
+            let request =
+                catalogue_request(&f.0, profile(), &client, &prepared, &manifest, &control);
+            if changed_columns {
+                let error = request.err().unwrap().to_string();
+                assert!(
+                    error.contains("Skill.dat : column hashes mismatch"),
+                    "{error}"
+                );
+            } else {
+                let request = request.unwrap();
+                assert_eq!(request.client, client);
+                let set = SchemaSet::parse(&fs::read(request.schema_set).unwrap()).unwrap();
+                assert_eq!(set.id, reference.id);
+                assert_eq!(set.mapping_sha256, reference.mapping_sha256);
+                assert_eq!(set.app_version.as_deref(), Some("2.0.15"));
+                set.require_client(&client).unwrap();
+                let other_region = ClientIdentity {
+                    region: "unknown".into(),
+                    ..client.clone()
+                };
+                assert!(
+                    catalogue_request(
+                        &f.0,
+                        profile(),
+                        &other_region,
+                        &prepared,
+                        &manifest,
+                        &control
+                    )
+                    .is_err()
+                );
+            }
+        }
+    }
+
     #[test]
     #[ignore = "requires AETHERIS_TEST_CLIENT and fresh AETHERIS_TEST_WORK for real automatic images"]
     fn real_auto_images_extract_icons_sprites_maps_and_levels() {
@@ -1385,9 +1498,17 @@ mod tests {
             locale: locale(),
             images: None,
         };
-        let request = catalogue_request(&store, profile, &client, &prepared, &manifest).unwrap();
-        let output = catalogue_path(&store, &random().unwrap());
         let cancel = AtomicBool::new(false);
+        let request = catalogue_request(
+            &store,
+            profile,
+            &client,
+            &prepared,
+            &manifest,
+            &Control::new(&cancel, &mut |_| {}),
+        )
+        .unwrap();
+        let output = catalogue_path(&store, &random().unwrap());
         let mut last = std::time::Instant::now();
         let mut progress = |p: crate::game_data::reader::Progress| {
             if last.elapsed() > std::time::Duration::from_secs(15) {

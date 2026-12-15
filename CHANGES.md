@@ -90,6 +90,9 @@
 
 ### Fixes
 
+- Catalogue local : un nouveau build Steam peut être extrait avec le même
+  exécutable lorsque ses tables correspondent aux formats pris en charge.
+
 - Extraction locale : prise en charge des blocs compressés à préfixe court
   dans les tables et les traductions.
 
