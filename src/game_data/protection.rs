@@ -414,19 +414,21 @@ fn current_compressed(
     raw: usize,
     key: &[u8; 32],
 ) -> io::Result<Vec<u8>> {
-    if packed == 0
-        || raw == 0
-        || !aligned.is_multiple_of(16)
-        || aligned != bytes.len()
-        || packed.checked_add(32).is_none_or(|n| n > aligned)
-    {
+    if packed == 0 || raw == 0 || !aligned.is_multiple_of(16) || aligned != bytes.len() {
         return Err(invalid("invalid current compressed lengths"));
     }
+    // A compact block has a 16-byte prefix and only AES alignment padding.
+    // Keep the existing offsets for older blocks, which can have extra space.
+    let offsets: &[usize] = if (packed + 0x10).next_multiple_of(16) == aligned {
+        &[0x10]
+    } else if packed + 0x20 <= aligned {
+        &[0x20, 0x30]
+    } else {
+        return Err(invalid("invalid current compressed lengths"));
+    };
     let plaintext = ecb(bytes, key)?;
-    // These are the two observed layouts, not an unrestricted offset search.
-    // Both tables and localisation changed from 0x20 to 0x30 in 2.0.14.
     let mut output = vec![0; raw];
-    for offset in [0x20usize, 0x30] {
+    for &offset in offsets {
         if let Some(input) = plaintext.get(offset..offset + packed)
             && lz4_flex::block::decompress_into(input, &mut output).ok() == Some(raw)
         {

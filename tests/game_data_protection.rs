@@ -248,41 +248,43 @@ fn versioned_manifest_and_shuffled_l10n_decode_with_synthetic_material() {
     )
     .unwrap();
     let packed = lz4_flex::block::compress(&raw);
-    let mut plain = vec![0; 32];
-    plain.extend(&packed);
-    plain.resize(plain.len().next_multiple_of(16), 0);
-    let fields = [2, raw.len() as i32, packed.len() as i32, plain.len() as i32];
-    let mut header_material = header_root.to_le_bytes().to_vec();
-    header_material.extend(seed.to_le_bytes());
-    header_material.extend(3i32.to_le_bytes());
-    header_material.extend([0; 4]);
-    let mask = blake3::hash(&header_material);
-    let header: Vec<_> = permutation
-        .into_iter()
-        .flat_map(|i| fields[i].to_le_bytes())
-        .zip(mask.as_bytes())
-        .map(|(a, b)| a ^ b)
-        .collect();
-    let mut bytes = 2i32.to_le_bytes().to_vec();
-    bytes.extend(&header);
-    bytes.extend(encrypt(&plain, &[0; 32]));
-    let path = "L10N/en-US/L10NString.dat";
-    assert_eq!(keys.current_localization(&bytes, path).unwrap(), raw);
-    assert_eq!(
-        aetheris::game_data::assets::localization(&raw)
-            .unwrap()
-            .entries["key"],
-        "value"
-    );
-    assert!(
-        keys.current_localization(&bytes, "L10N/ja-JP/L10NString.dat")
-            .is_err()
-    );
-    for end in 0..bytes.len() {
-        assert!(keys.current_localization(&bytes[..end], path).is_err());
+    for prefix in [16, 32, 48] {
+        let mut plain = vec![0; prefix];
+        plain.extend(&packed);
+        plain.resize(plain.len().next_multiple_of(16), 0);
+        let fields = [2, raw.len() as i32, packed.len() as i32, plain.len() as i32];
+        let mut header_material = header_root.to_le_bytes().to_vec();
+        header_material.extend(seed.to_le_bytes());
+        header_material.extend(3i32.to_le_bytes());
+        header_material.extend([0; 4]);
+        let mask = blake3::hash(&header_material);
+        let header: Vec<_> = permutation
+            .into_iter()
+            .flat_map(|i| fields[i].to_le_bytes())
+            .zip(mask.as_bytes())
+            .map(|(a, b)| a ^ b)
+            .collect();
+        let mut bytes = 2i32.to_le_bytes().to_vec();
+        bytes.extend(&header);
+        bytes.extend(encrypt(&plain, &[0; 32]));
+        let path = "L10N/en-US/L10NString.dat";
+        assert_eq!(keys.current_localization(&bytes, path).unwrap(), raw);
+        assert_eq!(
+            aetheris::game_data::assets::localization(&raw)
+                .unwrap()
+                .entries["key"],
+            "value"
+        );
+        assert!(
+            keys.current_localization(&bytes, "L10N/ja-JP/L10NString.dat")
+                .is_err()
+        );
+        for end in 0..bytes.len() {
+            assert!(keys.current_localization(&bytes[..end], path).is_err());
+        }
+        bytes.push(0);
+        assert!(keys.current_localization(&bytes, path).is_err());
     }
-    bytes.push(0);
-    assert!(keys.current_localization(&bytes, path).is_err());
     for end in 0..manifest.len() {
         assert!(KeyRing::from_versioned_manifest(&manifest[..end], &[0; 32]).is_err());
     }

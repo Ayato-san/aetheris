@@ -99,6 +99,29 @@ Le déchiffrement des tables ne vaut pas validation de leur contenu métier ; vo
 [le parcours intégré et ses résultats réels](game-data-41.md).
 Les cartes XOR ne sont pas considérées comme des tables métier décodées.
 
+### Blocs compressés courts observés avec AppVersion 2.0.15
+
+Le rapport de lecture du client `27227437` indique AppVersion `2.0.15`
+et 371 erreurs de longueur sur des blocs compressés. Les en-têtes de
+`Skill.dat` et des localisations anglaise et française fournis séparément
+se lisent avec le même contexte. Leurs tailles alignées concordent toutes
+avec un préfixe de 16 octets : la taille compressée, augmentée de ces 16
+octets puis alignée sur 16, égale exactement la taille chiffrée.
+
+Le lecteur accepte ce préfixe quand cette égalité est vérifiée et que LZ4
+produit exactement la taille brute annoncée. Le choix dépend des longueurs
+observées et ne requiert aucune liste de versions Steam ou AppVersion.
+Les variantes de 32 et 48 octets restent prises en charge.
+
+Le manifeste de clés fourni ensuite a confirmé AppVersion `2.0.15` et le
+déchiffrement des trois fichiers réels. `Skill.dat` contient 16 284 lignes
+en version de table 13 et respecte les contrats de colonnes embarqués pour
+`27056241` et `27137957`. Les fichiers anglais et français contiennent
+chacun 153 348 chaînes dans l’espace de noms `AION2`. Le manifeste Steam
+fourni indique `27280135`. Cet essai local couvre les fichiers isolés ; la
+lecture de toutes les archives et l’activation du catalogue sur le PC de
+jeu restent à valider.
+
 La variante de permutation est vérifiée contre la copie locale KiskEmu épinglée
 à `8fa7095fe2566fd847fcdb81d745616135cd0a63`, fichiers
 `third_party/CUE4Parse/CUE4Parse/GameTypes/Aion2/Encryption/Dat/`.

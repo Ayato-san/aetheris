@@ -17,6 +17,9 @@
 
 ### Fixes
 
+- Extraction locale : prise en charge des blocs compressés à préfixe court
+  dans les tables et les traductions.
+
 - Historique des combats : les variantes regroupées conservent uniquement les
   identifiants réellement observés dans la fenêtre sélectionnée, même sans
   catalogue. Les avertissements de catalogue sont actualisés après une nouvelle
