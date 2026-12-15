@@ -341,7 +341,7 @@ mod tests {
         assert!(current["installations"][&id].get("supplied").is_none());
     }
 
-    fn installation() -> Installation {
+    pub(super) fn installation() -> Installation {
         Installation {
             id: "a".into(),
             root: "client".into(),

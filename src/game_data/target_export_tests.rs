@@ -608,6 +608,76 @@ fn sell_currency_icons_follow_currency_info_category_not_display_order() {
 }
 
 #[test]
+fn staged_catalogue_preserves_known_build_ids_and_appends_the_new_build() {
+    let fixture = compaction_fixture();
+    let previous = Connection::open_in_memory().unwrap();
+    previous.execute_batch(include_str!("items.sql")).unwrap();
+    previous
+        .execute(
+            "INSERT INTO client_version VALUES(1,'26581260'),(2,'27227437')",
+            [],
+        )
+        .unwrap();
+    let probe = fixture.0.join("probe.json");
+    let languages = fixture.0.join("strings.json");
+    let manifest = fixture.0.join("appmanifest.acf");
+    let output = fixture.0.join("data.sqlite");
+    let row = json!({
+        "ID":{"Value":1}, "Desc":{"Key":"None"}, "DescLong":{"Key":"None"},
+        "ItemType":"EItemType::Usable", "ItemGrade":"EItemGrade::Rare", "ItemRace":"ERace::All",
+        "SellCurrencyType":"ECurrencyCategory::Gold", "SellPrice":0, "ItemLevel":1,
+        "CanSell":false, "CanDelete":false, "CanDecompose":false, "CanStorage":false,
+        "CanCharacterStorage":false, "CanGuildStorage":false, "CanLock":false,
+        "CanSoulSelect":false, "$variant":{"UsableCategory":"EUsableCategory::Potion"}
+    });
+    fs::write(
+        &probe,
+        serde_json::to_vec(&batch(vec![row])["Item"]).unwrap(),
+    )
+    .unwrap();
+    fs::write(&languages, r#"{"namespace":"AION2","entries":{}}"#).unwrap();
+    fs::write(&manifest, r#""AppState" {"appid" "3393110" "buildid" "27280135" "installdir" "AION2" "StateFlags" "4"}"#).unwrap();
+    items::export_with_versions(
+        &probe,
+        &languages,
+        &languages,
+        "fr-FR",
+        &manifest,
+        &output,
+        Some(&previous),
+    )
+    .unwrap();
+    let db = Connection::open(output).unwrap();
+    let mut statement = db
+        .prepare("SELECT id,steam_build FROM client_version ORDER BY id")
+        .unwrap();
+    let versions = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        versions,
+        vec![
+            (1, "26581260".into()),
+            (2, "27227437".into()),
+            (3, "27280135".into())
+        ]
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT client_version_id FROM items WHERE id=1",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        3
+    );
+}
+
+#[test]
 fn target_changes_track_initial_add_modify_delete_reappearance_and_last_data_build() {
     let first = batch(vec![item(1), item(2)]);
     let (a, s) = project(&first, None, "100", "fr-FR");

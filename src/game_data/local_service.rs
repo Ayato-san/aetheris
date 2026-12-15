@@ -35,8 +35,9 @@ struct Shared {
 }
 impl Shared {
     fn cancel(&self) {
+        let cancel = self.cancel.lock().unwrap();
         self.epoch.fetch_add(1, Ordering::AcqRel);
-        if let Some(c) = self.cancel.lock().unwrap().as_ref() {
+        if let Some(c) = cancel.as_ref() {
             c.store(true, Ordering::Release);
         }
     }
@@ -196,7 +197,7 @@ enum Task {
     },
     Activate(Catalogue),
     Report(PathBuf),
-    Bootstrap,
+    Bootstrap(Preferences),
 }
 impl Task {
     fn selection(&self) -> Option<(SelectionKind, &Path)> {
@@ -239,6 +240,7 @@ enum Output {
     Profile(PathBuf),
     Manifest(PathBuf),
     Built(std::result::Result<disk::Built, disk::BuildFailure>),
+    PreparedPublication(Catalogue, disk::Publication),
     Activated(Catalogue),
     Report(String),
     Bootstrap(Option<Catalogue>),
@@ -335,6 +337,15 @@ fn best(i: &Installation) -> Option<Catalogue> {
     })
 }
 
+fn save_active(store: &Path, cache: &Catalogue) -> Result<()> {
+    crate::engine_ini::storage::atomic_replace(
+        &super::metadata_path(store, "active.json"),
+        &serde_json::to_vec(cache)?,
+        None,
+    )?;
+    Ok(())
+}
+
 fn invalidate_active(
     store: &Path,
     prefs: &Preferences,
@@ -346,13 +357,9 @@ fn invalidate_active(
                 && i.client.as_ref() == Some(&cache.client)
                 && (cache.origin != Origin::Local || i.stamp == cache.stamp)
         });
-        if !matches || cache.stale {
+        if !matches && !cache.stale {
             cache.stale = true;
-            crate::engine_ini::storage::atomic_replace(
-                &super::metadata_path(store, "active.json"),
-                &serde_json::to_vec(cache)?,
-                None,
-            )?;
+            save_active(store, cache)?;
         }
     }
     Ok(())
@@ -371,11 +378,7 @@ fn timing_run(task: &Task) -> Option<String> {
 }
 
 fn remember_activation(store: &Path, prefs: &mut Preferences, cache: &Catalogue) -> Result<()> {
-    crate::engine_ini::storage::atomic_replace(
-        &super::metadata_path(store, "active.json"),
-        &serde_json::to_vec(&cache)?,
-        None,
-    )?;
+    save_active(store, cache)?;
     // Only the published database survives a successful import.
     // Drop per-installation candidates that cleanup will remove.
     for i in prefs.installations.values_mut() {
@@ -452,7 +455,7 @@ fn run(
     let mut active = None;
     let mut job: Option<Job> = None;
     let mut queue = VecDeque::from([
-        Task::Bootstrap,
+        Task::Bootstrap(prefs.clone()),
         Task::Discover {
             prefs: prefs.clone(),
             added: None,
@@ -510,9 +513,6 @@ fn run(
                             inspected.remove(&id);
                             prefs.selected = Some(id);
                             prefs.dismissed = false;
-                            if let Some(c) = &mut active {
-                                c.stale = true;
-                            }
                             if let Some(i) = selected(&prefs) {
                                 enqueue(&mut queue, Task::Inspect(i));
                             }
@@ -596,13 +596,23 @@ fn run(
                 .recv()
                 .unwrap_or_else(|_| Err("Catalogue worker stopped unexpectedly".into()));
             let _ = finished.handle.join();
-            *shared.cancel.lock().unwrap() = None;
-            if eligible(
-                finished.epoch,
-                shared.epoch.load(Ordering::Acquire),
-                scope.as_deref(),
-                prefs.selected.as_deref(),
-            ) {
+            let result = {
+                let mut cancel = shared.cancel.lock().unwrap();
+                *cancel = None;
+                eligible(
+                    finished.epoch,
+                    shared.epoch.load(Ordering::Acquire),
+                    scope.as_deref(),
+                    prefs.selected.as_deref(),
+                )
+                .then(|| match result {
+                    Ok(Output::PreparedPublication(cache, publication)) => {
+                        publication.commit().map(|()| Output::Activated(cache))
+                    }
+                    result => result,
+                })
+            };
+            if let Some(result) = result {
                 let selection_outcome = finished.task.selection().map(|(kind, path)| {
                     let state = match &result {
                         Ok(Output::Discovered {
@@ -618,7 +628,15 @@ fn run(
                 });
                 let is_manifest = matches!(result, Ok(Output::Manifest(_)));
                 match result {
-                    Ok(Output::Bootstrap(cache)) => active = cache,
+                    Ok(Output::Bootstrap(cache)) => {
+                        if let Some(cache) = &cache {
+                            if let Some(i) = prefs.installations.get_mut(&cache.installation) {
+                                i.catalogue = Some(cache.clone());
+                            }
+                            save_active(store, cache)?;
+                        }
+                        active = cache;
+                    }
                     Ok(Output::Discovered { found, added }) => {
                         for (root, stamp) in found {
                             let id = key(&root);
@@ -642,6 +660,12 @@ fn run(
                             });
                             let changed = i.stamp != stamp;
                             i.observe(stamp);
+                            if i.catalogue.is_none()
+                                && let Some(cache) =
+                                    active.as_ref().filter(|c| c.installation == i.id)
+                            {
+                                i.catalogue = Some(cache.clone());
+                            }
                             if changed || is_new {
                                 prefs.dismissed = false;
                             }
@@ -651,8 +675,18 @@ fn run(
                                 prefs.selected = Some(id);
                             }
                         }
-                        if prefs.selected.is_none() && prefs.installations.len() == 1 {
-                            prefs.selected = prefs.installations.keys().next().cloned();
+                        if prefs.selected.is_none() {
+                            prefs.selected = active
+                                .as_ref()
+                                .filter(|c| prefs.installations.contains_key(&c.installation))
+                                .map(|c| c.installation.clone())
+                                .or_else(|| {
+                                    if prefs.installations.len() == 1 {
+                                        prefs.installations.keys().next().cloned()
+                                    } else {
+                                        None
+                                    }
+                                });
                         }
                         if let Some(i) = selected(&prefs)
                             && inspected.get(&i.id) != Some(&i.stamp)
@@ -683,7 +717,15 @@ fn run(
                             if let Some(cache) = best(i)
                                 && active.as_ref() != Some(&cache)
                             {
-                                enqueue(&mut queue, Task::Activate(cache));
+                                if active.as_ref().is_some_and(|published| {
+                                    cache.path == published.path && cache.sha256 == published.sha256
+                                }) {
+                                    save_active(store, &cache)?;
+                                    message = cache.notice();
+                                    active = Some(cache);
+                                } else {
+                                    enqueue(&mut queue, Task::Activate(cache));
+                                }
                             }
                         }
                     }
@@ -764,6 +806,7 @@ fn run(
                             message.push_str(&format!(" · Nettoyage incomplet : {error}"));
                         }
                     }
+                    Ok(Output::PreparedPublication(..)) => unreachable!(),
                     Ok(Output::Report(text)) => {
                         shared.snapshot.lock().unwrap().report_text = Some(text);
                     }
@@ -808,6 +851,8 @@ fn run(
                         selection.state = outcome;
                     }
                 }
+            } else if matches!(finished.task, Task::Bootstrap(_)) && active.is_none() {
+                queue.push_front(Task::Bootstrap(prefs.clone()));
             }
             snapshot(shared, &prefs, &active, false, &message);
         }
@@ -840,7 +885,7 @@ fn run(
                 {
                     continue;
                 }
-                if let Task::Build { installation, run } = &task {
+                if let Task::Build { installation, run } = &mut task {
                     if !prefs
                         .installations
                         .get(&installation.id)
@@ -854,6 +899,7 @@ fn run(
                     }
                     if let Some(i) = prefs.installations.get_mut(&installation.id) {
                         i.report = Some(store.join("reports").join(format!("{run}.json")));
+                        installation.catalogue = i.catalogue.clone().or_else(|| active.clone());
                     }
                     save(store, &prefs)?;
                 }
@@ -927,7 +973,7 @@ fn run(
                             control.measure(block, None, 1, |control| execute(&store, task_worker, control))
                         });
                         if let Some(journal) = journal {
-                            let status = if cancel.load(Ordering::Acquire) { "cancelled" } else if matches!(&result, Err(_) | Ok(Output::Built(Err(_)))) { "failed" } else if block == "local.build" { "built" } else { "published" };
+                            let status = if cancel.load(Ordering::Acquire) { "cancelled" } else if matches!(&result, Err(_) | Ok(Output::Built(Err(_)))) { "failed" } else if block == "local.build" { "built" } else { "prepared" };
                             if let Err(error) = journal.finish(status) { eprintln!("Unable to finish extraction timings: {error}"); }
                         }
                         if let Some(log) = log.as_mut() {
@@ -975,7 +1021,7 @@ fn clone_task(t: &Task) -> Task {
         },
         Task::Activate(c) => Task::Activate(c.clone()),
         Task::Report(p) => Task::Report(p.clone()),
-        Task::Bootstrap => Task::Bootstrap,
+        Task::Bootstrap(prefs) => Task::Bootstrap(prefs.clone()),
     }
 }
 
@@ -994,35 +1040,32 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
                 Ok(Output::Profile(disk::validate_profile(&path)?))
             }
         }
-        Task::Bootstrap => {
-            let cache = super::active_from(store).ok().flatten();
-            if let Some(cache) = cache
-                && disk::cached(store, &cache, control).is_ok()
-            {
-                return Ok(Output::Bootstrap(Some(cache)));
-            }
-            // Existing development/user data remains usable but is not assigned
-            // to an installation without a verified source fingerprint.
-            let existing = store.parent().unwrap().join("data.sqlite");
-            if existing.exists()
-                && let Ok(client) = disk::catalogue_identity(&existing)
-            {
-                let sha256 = disk::hash(&existing, control)?;
-                let cache = Catalogue {
-                    path: existing,
-                    sha256,
-                    client,
-                    origin: Origin::Previous,
-                    stale: true,
-                    installation: "unassigned".into(),
-                    stamp: "unassigned".into(),
-                    source_fingerprint: None,
-                };
-                crate::engine_ini::storage::atomic_replace(
-                    &super::metadata_path(store, "active.json"),
-                    &serde_json::to_vec(&cache)?,
-                    None,
-                )?;
+        Task::Bootstrap(prefs) => {
+            let path = super::shared_path(store);
+            if let Ok(client) = disk::catalogue_identity(&path) {
+                let sha256 = disk::hash(&path, control)?;
+                let canonical = path.canonicalize()?;
+                let recorded = super::active_from(store).ok().flatten();
+                let cache =
+                    recorded
+                        .iter()
+                        .chain(prefs.installations.values().filter_map(|i| {
+                            i.catalogue.as_ref().filter(|c| c.installation == i.id)
+                        }))
+                        .filter(|c| c.sha256 == sha256 && c.client == client)
+                        .filter(|c| c.path.canonicalize().ok().as_ref() == Some(&canonical))
+                        .find(|c| c.origin == Origin::Local)
+                        .cloned()
+                        .unwrap_or(Catalogue {
+                            path,
+                            sha256,
+                            client,
+                            origin: Origin::Previous,
+                            stale: true,
+                            installation: "unassigned".into(),
+                            stamp: "unassigned".into(),
+                            source_fingerprint: None,
+                        });
                 return Ok(Output::Bootstrap(Some(cache)));
             }
             Ok(Output::Bootstrap(None))
@@ -1074,9 +1117,9 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
             control,
         ))),
         Task::Activate(mut cache) => {
-            disk::mirror(store, &cache, control)?;
+            let publication = disk::prepare_publication(store, &cache, control)?;
             cache.path = super::shared_path(store);
-            Ok(Output::Activated(cache))
+            Ok(Output::PreparedPublication(cache, publication))
         }
         Task::Report(path) => {
             if !path.canonicalize()?.starts_with(store.canonicalize()?) {
@@ -1148,11 +1191,12 @@ mod tests {
             stamp: "one".into(),
             source_fingerprint: None,
         };
-        let Output::Activated(published) =
+        let Output::PreparedPublication(published, publication) =
             execute(&store, Task::Activate(candidate.clone()), &mut control).unwrap()
         else {
             panic!("expected publication")
         };
+        publication.commit().unwrap();
         let installation = Installation {
             id: candidate.installation.clone(),
             root: root.join("client"),
@@ -1197,7 +1241,7 @@ mod tests {
         assert_eq!(selected(&saved).unwrap().catalogue, Some(published.clone()));
         assert!(saved.installations[&other_id].catalogue.is_none());
         let Output::Bootstrap(Some(restarted)) =
-            execute(&store, Task::Bootstrap, &mut control).unwrap()
+            execute(&store, Task::Bootstrap(saved), &mut control).unwrap()
         else {
             panic!("expected existing database")
         };
@@ -1306,7 +1350,16 @@ mod tests {
         });
         assert!(verified.failure.is_none());
         service.stop_and_join();
-        for _ in 0..2 {
+        fs::remove_file(super::super::metadata_path(&store, "active.json")).unwrap();
+        for recover_from_active in [false, true] {
+            if recover_from_active {
+                let mut saved = load(&store).unwrap();
+                let id = saved.selected.clone().unwrap();
+                let i = saved.installations.get_mut(&id).unwrap();
+                i.catalogue = None;
+                i.client = None;
+                save(&store, &saved).unwrap();
+            }
             let service = Service::start(store.clone()).unwrap();
             let state = wait(&service, |s| {
                 !s.busy && s.installations.iter().any(|i| i.current)
@@ -1314,6 +1367,7 @@ mod tests {
             assert!(!state.offer);
             assert!(state.failure.is_none());
             assert!(!state.active.unwrap().stale);
+            assert!(!store.join("work").exists());
             service.stop_and_join();
             let saved = load(&store).unwrap();
             let i = selected(&saved).unwrap();

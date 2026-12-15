@@ -21,8 +21,9 @@ de leurs empreintes attendent également ce clic.
    Sélectionner ce dossier dans Aetheris. Il contient `Aion2/Content/Paks` ou
    `Content/Paks`. Une sélection directe du sous-dossier `Paks` est également
    ramenée au dossier du jeu lorsqu’il est identifiable.
-2. Pour une installation Steam reconnue, le manifeste est découvert dans
-   `steamapps/appmanifest_3393110.acf`. Pour un dossier copié, utiliser le bouton
+2. Pour une installation Steam reconnue, le manifeste de sa bibliothèque
+   `steamapps/appmanifest_3393110.acf` prévaut sur une sélection manuelle.
+   Pour un dossier copié, utiliser le bouton
    **Choisir le manifeste Steam (.acf)…** et sélectionner ce fichier dans la
    bibliothèque d’origine. Aetheris vérifie l’AppID et conserve ce choix.
 3. Cliquer sur **Extraire les données**. Aucun profil JSON, fichier de clé ou
@@ -514,7 +515,11 @@ l’application utilisent directement cette base publiée.
 Les données et **les noms** provenant d’un ancien client sont signalés dans
 l’application, y compris dans Database. Un `data.sqlite` préexistant peut être
 adopté après vérification, avec l’origine « précédent » et sans le déclarer
-correspondant à l’installation courante.
+correspondant à l’installation courante. Si l’un des deux fichiers de
+métadonnées manque, le gestionnaire reprend le rattachement conservé par
+l’autre après avoir vérifié l’empreinte et l’identité de `data.sqlite`.
+Sans rattachement vérifiable, la base publiée peut quand même servir de
+référence à la prochaine extraction explicite de la même distribution.
 
 **Lire le rapport local** affiche un aperçu borné à 32 Kio et 120 lignes, avec les
 résultats de lecture et de couverture lorsqu’ils existent. Le chemin complet est

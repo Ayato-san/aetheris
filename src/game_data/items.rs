@@ -386,6 +386,18 @@ pub fn export_localized(
     manifest: &Path,
     output: &Path,
 ) -> Result<Summary> {
+    export_with_versions(probe, english, localized, locale, manifest, output, None)
+}
+
+pub(super) fn export_with_versions(
+    probe: &Path,
+    english: &Path,
+    localized: &Path,
+    locale: &str,
+    manifest: &Path,
+    output: &Path,
+    previous: Option<&Connection>,
+) -> Result<Summary> {
     if locale.is_empty()
         || !locale
             .bytes()
@@ -451,6 +463,15 @@ pub fn export_localized(
     // skill definitions reference each other and are copied in table order.
     connection.execute_batch("PRAGMA foreign_keys=OFF")?;
     let transaction = connection.transaction()?;
+    if let Some(previous) = previous {
+        let mut versions =
+            previous.prepare("SELECT id,steam_build FROM client_version ORDER BY id")?;
+        let mut insert = transaction.prepare("INSERT INTO client_version VALUES (?1,?2)")?;
+        for row in versions.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+            let (id, build) = row?;
+            insert.execute(params![id, build])?;
+        }
+    }
     transaction.execute("INSERT INTO localization_language VALUES (1,?1)", [locale])?;
     let existing_version: Option<i64> = transaction
         .query_row(

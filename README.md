@@ -340,7 +340,8 @@ Le [socle du catalogue des données du jeu](docs/game-data.md) fournit un outil
 d’inventaire et les premières primitives de décodage et de stockage SQLite.
 Aetheris construit le catalogue local à partir des fichiers du jeu. Un nouveau build
 Steam reste analysable avec le même exécutable lorsque ses formats sont pris en
-charge. L’extraction commence sur action du joueur.
+charge. L’extraction commence sur action du joueur et réutilise le catalogue
+publié de la même distribution pour suivre les changements.
 
 - [src/capture/](src/capture/) : acquisition native, service Windows et IPC local ;
 - [src/combat_debug/](src/combat_debug/) : import PCAPNG, analyse conservatrice et SQLite en debug ;

@@ -40,6 +40,11 @@ néanmoins participer au suivi de ces objets.
 
 ## États conservés
 
+`client_version` conserve les builds connus du catalogue et leurs identifiants
+internes entre deux extractions utilisant la même base de référence. Le nouveau
+build y est ajouté s’il est inédit. La base publiée de la même distribution peut
+servir de référence même après perte de son rattachement à une installation.
+
 `catalogue_entries` conserve les empreintes de comparaison, la présence connue,
 les derniers builds fiables, le dernier changement (`added`, `modified`,
 `deleted`) et son intervalle de comparaison. Une trace supprimée ne conserve pas

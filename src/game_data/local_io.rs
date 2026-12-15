@@ -121,25 +121,43 @@ pub(super) fn installation_root(path: &Path) -> Result<PathBuf> {
         .map(|p|p.to_path_buf()).ok_or_else(||"Le dossier choisi ne contient pas les archives AION2. Dans Steam, utilisez Propriétés → Fichiers installés → Parcourir, puis choisissez le dossier du jeu.".into())
 }
 
-fn manifest(root: &Path, profile: Option<&Profile>) -> Result<PathBuf> {
-    if let Some(path) = profile.and_then(|p| p.steam_manifest.clone()) {
-        return Ok(path);
+fn installed_manifest(root: &Path, metadata: &[game_data::SourceMetadata]) -> Option<PathBuf> {
+    metadata
+        .iter()
+        .find(|m| m.kind == "steam_appmanifest" && m.path.ends_with("appmanifest_3393110.acf"))
+        .map(|m| root.join(&m.path))
+}
+
+fn manifest(i: &Installation, profile: &Profile) -> Result<PathBuf> {
+    if i.profile.is_some()
+        && let Some(path) = &profile.steam_manifest
+    {
+        return Ok(path.clone());
     }
-    discovery::steam_metadata(root)?.into_iter().find(|m|m.kind=="steam_appmanifest" && m.path.ends_with("appmanifest_3393110.acf"))
-        .map(|m|root.join(m.path)).ok_or_else(||"Manifeste Steam introuvable pour ce dossier. Cliquez sur « Choisir le manifeste Steam (.acf)… » et sélectionnez appmanifest_3393110.acf dans le dossier steamapps de la bibliothèque d’origine.".into())
+    let metadata = discovery::steam_metadata(&i.root)?;
+    installed_manifest(&i.root, &metadata)
+        .or_else(|| profile.steam_manifest.clone())
+        .ok_or_else(||"Manifeste Steam introuvable pour ce dossier. Cliquez sur « Choisir le manifeste Steam (.acf)… » et sélectionnez appmanifest_3393110.acf dans le dossier steamapps de la bibliothèque d’origine.".into())
 }
 pub(super) fn identity(i: &Installation) -> Option<ClientIdentity> {
-    let profile = inputs(i).ok();
-    let manifest = manifest(&i.root, profile.as_ref()).ok()?;
+    let profile = inputs(i).ok()?;
+    let manifest = manifest(i, &profile).ok()?;
     let steam = discovery::steam_manifest(&manifest).ok()?;
     if steam.app_id != "3393110" {
         return None;
     }
-    profile
-        .and_then(|p| p.client)
-        .or_else(|| i.client.clone())
-        .or_else(|| i.catalogue.as_ref().map(|c| c.client.clone()))
-        .filter(|c| c.version == steam.build_id)
+    [
+        profile.client.as_ref(),
+        i.client.as_ref(),
+        i.catalogue
+            .as_ref()
+            .filter(|c| c.installation == i.id)
+            .map(|c| &c.client),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|client| client.version == steam.build_id)
+    .cloned()
 }
 
 // Steam rewrites launch/download bookkeeping without changing installed data.
@@ -250,7 +268,9 @@ fn stamp_with_manifest(
         }
     }
     let mut profile_inputs = vec![];
-    if let Some(path) = manifest {
+    if let Some(path) = manifest
+        && (profile_path.is_some() || installed_manifest(root, &metadata).is_none())
+    {
         profile_inputs.push((path.to_path_buf(), manifest_content(path)?));
     }
     if let Some(path) = profile_path {
@@ -480,28 +500,56 @@ fn copy_inner(source: &Path, destination: &Path, control: &mut Control<'_>) -> R
     };
     Ok(hex::encode(sha.finalize()))
 }
-pub(super) fn mirror(store: &Path, cache: &Catalogue, control: &mut Control<'_>) -> Result<()> {
+pub(super) struct Publication {
+    temporary: Option<PathBuf>,
+    destination: PathBuf,
+}
+
+impl Publication {
+    pub fn commit(self) -> Result<()> {
+        if let Some(path) = &self.temporary {
+            crate::engine_ini::storage::replace_file(path, &self.destination)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Publication {
+    fn drop(&mut self) {
+        if let Some(path) = &self.temporary {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+pub(super) fn prepare_publication(
+    store: &Path,
+    cache: &Catalogue,
+    control: &mut Control<'_>,
+) -> Result<Publication> {
     cached(store, cache, control)?;
     let destination = super::shared_path(store);
-    if destination.canonicalize().ok() == Some(cache.path.canonicalize()?) {
-        return Ok(());
+    let temporary = if destination.canonicalize().ok() == Some(cache.path.canonicalize()?) {
+        None
+    } else {
+        Some(
+            store
+                .parent()
+                .unwrap()
+                .join(format!(".catalogue-{}.tmp", random()?)),
+        )
+    };
+    let publication = Publication {
+        temporary,
+        destination,
+    };
+    if let Some(path) = &publication.temporary
+        && copy(&cache.path, path, control)? != cache.sha256
+    {
+        return Err("Catalogue changed during publication".into());
     }
-    let temporary = store
-        .parent()
-        .unwrap()
-        .join(format!(".catalogue-{}.tmp", random()?));
-    let result = (|| {
-        if copy(&cache.path, &temporary, control)? != cache.sha256 {
-            return Err("Catalogue changed during publication".into());
-        }
-        control.check()?;
-        crate::engine_ini::storage::replace_file(&temporary, &destination)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    control.check()?;
+    Ok(publication)
 }
 /// Only called after the canonical database and lifecycle metadata are published.
 pub(super) fn clear_working_directory(store: &Path) -> Result<()> {
@@ -710,8 +758,7 @@ pub(super) fn build(
     let _=crate::engine_ini::storage::atomic_replace(&report,&serde_json::to_vec_pretty(&serde_json::json!({"format":1,"installation":i.id,"root":i.root,"stamp":i.stamp,"state":"started","work_directory":work})).unwrap_or_default(),None);
     let result = (|| -> std::result::Result<Catalogue, Failure> {
         let profile = inputs(i).map_err(|e| failure(FailureKind::Profile, e))?;
-        let manifest_path =
-            manifest(&i.root, Some(&profile)).map_err(|e| failure(FailureKind::Identity, e))?;
+        let manifest_path = manifest(i, &profile).map_err(|e| failure(FailureKind::Identity, e))?;
         let steam = discovery::steam_manifest(&manifest_path)
             .map_err(|e| failure(FailureKind::Identity, e))?;
         if steam.app_id != "3393110"
@@ -749,6 +796,8 @@ pub(super) fn build(
         // verified without a new export. Fresh imports skip this early read.
         if i.profile.is_none()
             && let Some(previous) = &i.catalogue
+            && previous.installation == i.id
+            && previous.source_fingerprint.is_some()
             && (previous.stamp != i.stamp
                 || !previous
                     .source_fingerprint
@@ -855,6 +904,15 @@ pub(super) fn build(
             ));
         }
         client = Some(verified.clone());
+        if let Some(previous) = &i.catalogue
+            && previous.client.region == verified.region
+        {
+            game_data::target_export::check_build_order(
+                &previous.client.version,
+                &verified.version,
+            )
+            .map_err(|e| failure(FailureKind::Identity, e))?;
+        }
         if stamp_installation(i).map_err(|e| failure(FailureKind::SourceChanged, e))? != i.stamp {
             return Err(failure(
                 FailureKind::SourceChanged,
@@ -901,7 +959,9 @@ pub(super) fn build(
         let output = catalogue_path(store, run);
         fs::create_dir_all(output.parent().unwrap())
             .map_err(|e| failure(FailureKind::Storage, e))?;
-        if let Some(previous) = &i.catalogue {
+        if let Some(previous) = &i.catalogue
+            && previous.client.region == verified.region
+        {
             seed_previous(store, previous, &output, control)
                 .map_err(|e| classify(FailureKind::Storage, e))?;
         }
@@ -1326,7 +1386,10 @@ mod tests {
         fs::remove_dir(&staging).unwrap();
         candidate.path = output;
         candidate.sha256 = hash(&candidate.path, &mut control!(&AtomicBool::new(false))).unwrap();
-        mirror(&store, &candidate, &mut control!(&AtomicBool::new(false))).unwrap();
+        prepare_publication(&store, &candidate, &mut control!(&AtomicBool::new(false)))
+            .unwrap()
+            .commit()
+            .unwrap();
         assert_eq!(
             catalogue_identity(&f.0.join("data.sqlite")).unwrap(),
             candidate.client
@@ -1351,13 +1414,22 @@ mod tests {
         let c = cache(&store);
         let mirror_path = f.0.join("data.sqlite");
         fs::write(&mirror_path, b"previous").unwrap();
-        assert!(mirror(&store, &c, &mut control!(&AtomicBool::new(true))).is_err());
+        assert!(prepare_publication(&store, &c, &mut control!(&AtomicBool::new(true))).is_err());
         assert_eq!(fs::read(&mirror_path).unwrap(), b"previous");
         let mut corrupt = c.clone();
         corrupt.sha256 = "0".repeat(64);
-        assert!(mirror(&store, &corrupt, &mut control!(&AtomicBool::new(false))).is_err());
+        assert!(
+            prepare_publication(&store, &corrupt, &mut control!(&AtomicBool::new(false))).is_err()
+        );
         assert_eq!(fs::read(&mirror_path).unwrap(), b"previous");
-        mirror(&store, &c, &mut control!(&AtomicBool::new(false))).unwrap();
+        let publication =
+            prepare_publication(&store, &c, &mut control!(&AtomicBool::new(false))).unwrap();
+        drop(publication);
+        assert_eq!(fs::read(&mirror_path).unwrap(), b"previous");
+        prepare_publication(&store, &c, &mut control!(&AtomicBool::new(false)))
+            .unwrap()
+            .commit()
+            .unwrap();
         assert_eq!(fs::read(&mirror_path).unwrap(), fs::read(&c.path).unwrap());
     }
     #[test]
@@ -1450,6 +1522,37 @@ mod tests {
                 stamp_with_manifest(&root, None, Some(&manifest)).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn installed_steam_manifest_takes_priority_over_a_saved_copy() {
+        let f = Fixture::new();
+        let (root, installed) = steam_fixture(&f);
+        let copy = f.0.join("old.acf");
+        write_manifest(&copy, "122", "456", "english", "1");
+        assert_eq!(
+            stamp(&root, None).unwrap(),
+            stamp_with_manifest(&root, None, Some(&copy)).unwrap()
+        );
+        let copied_root = f.0.join("copy");
+        fs::create_dir_all(copied_root.join("Content/Paks")).unwrap();
+        fs::copy(
+            root.join("Content/Paks/test.pak"),
+            copied_root.join("Content/Paks/test.pak"),
+        )
+        .unwrap();
+        let mut i = super::super::tests::installation();
+        i.root = root;
+        i.manifest = Some(copy.clone());
+        assert_eq!(
+            manifest(&i, &inputs(&i).unwrap())
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            installed.canonicalize().unwrap()
+        );
+        i.root = copied_root;
+        assert_eq!(manifest(&i, &inputs(&i).unwrap()).unwrap(), copy);
     }
     #[test]
     fn completed_candidate_resumes_after_launch_without_reopening_the_archives() {

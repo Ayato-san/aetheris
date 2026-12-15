@@ -189,6 +189,15 @@ pub(super) fn version(db: &Connection, build: &str) -> Result<i64> {
     Ok(id)
 }
 
+pub(super) fn check_build_order(previous: &str, current: &str) -> Result<()> {
+    if previous.parse::<u64>()? > current.parse::<u64>()? {
+        return Err(invalid(format!(
+            "Le manifeste Steam sélectionné indique le build {current}, antérieur au build {previous} déjà présent dans le catalogue. Sélectionnez le manifeste de la bibliothèque Steam source."
+        )).into());
+    }
+    Ok(())
+}
+
 #[derive(Debug, Serialize, Default)]
 pub struct Summary {
     pub output: PathBuf,
@@ -356,9 +365,7 @@ fn export_inner(
             .prepare("SELECT steam_build FROM client_version")?
             .query_map([], |r| r.get::<_, String>(0))?
         {
-            if b?.parse::<u64>()? > build {
-                return Err(invalid("older target client build").into());
-            }
+            check_build_order(&b?, &steam.build_id)?;
         }
     }
     let mut inputs = BTreeMap::new();
@@ -560,13 +567,14 @@ fn export_inner(
         None,
         batch["Item"].layout.rows.len() as u64,
         |_| {
-            items::export_localized(
+            items::export_with_versions(
                 &item_probe,
                 english_path,
                 localized_path,
                 locale,
                 manifest,
                 &staged,
+                previous.as_ref(),
             )
         },
     )?;
