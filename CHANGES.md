@@ -4,6 +4,9 @@
 
 ### Add
 
+- La fiche d’un objet affiche dans **Obtention** les changements observés des
+  sources de butin, avec les builds et les limites de comparaison.
+
 - Historique des combats : résolution des noms par le catalogue local avec
   traductions, provenance et signalement des données potentiellement périmées.
   Regroupement des variantes de charge et effets dépendants selon les liens

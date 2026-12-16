@@ -26,6 +26,9 @@
 
 ### Fixes
 
+- L’onglet **Obtention** d’un objet affiche les changements connus de ses
+  sources de butin avec les builds et les limites de comparaison.
+
 - Catalogue local : suivi des écarts entre exports même après un changement
   de lecteur ou de mapping, avec indication des limites de la comparaison.
 
