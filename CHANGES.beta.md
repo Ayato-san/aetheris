@@ -23,6 +23,9 @@
 
 ### Fixes
 
+- Catalogue local : suivi des écarts entre exports même après un changement
+  de lecteur ou de mapping, avec indication des limites de la comparaison.
+
 - Extraction locale : lancer le jeu pendant l’import ne bloque plus la
   publication lorsque Steam modifie uniquement ses informations de suivi.
 

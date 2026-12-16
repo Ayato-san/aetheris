@@ -2,7 +2,8 @@
 
 Statut : accepté. Décision révisée le 3 décembre 2026, puis amendée le
 10 décembre pour la compatibilité des nouveaux builds Steam et le 15 décembre
-pour la sélection du manifeste et la reprise du catalogue publié.
+pour la sélection du manifeste et la reprise du catalogue publié, puis le
+16 décembre pour le suivi des différences entre profils de lecture.
 
 Aetheris construit son catalogue SQLite à partir des fichiers du client Aion 2 sélectionné par le joueur. Les schémas, mappings et codecs nécessaires aux clients pris en charge accompagnent le lecteur ; aucun catalogue préconstruit ni bundle de données préparé par les mainteneurs n’est requis. L’extraction reste possible sans réseau et conserve le dernier catalogue valide en cas d’annulation, d’erreur ou de changement des fichiers du jeu.
 
@@ -18,6 +19,10 @@ par le joueur. Si les métadonnées locales ne suffisent plus à rattacher
 `data.sqlite` à l’installation, la base reste accessible avec son avertissement
 de péremption. Lors d’une extraction autorisée, elle peut servir de référence
 de comparaison si sa distribution correspond à celle vérifiée dans le client.
-La comparabilité des familles reste soumise à leurs contrats de lecture.
+Le suivi compare les entrées observées à la référence fiable de la même
+distribution, y compris si le lecteur ou le mapping a changé. Il signale les
+écarts entre les données extraites et indique les changements de profil dans
+la couverture. Une entrée manquante n’est déclarée supprimée que si les profils
+sont compatibles et que la lecture permet d’établir son absence.
 
 Cette décision remplace le repli sur un catalogue fourni et le canal GitHub de bundles signés initialement prévus dans cet ADR. La signature des mises à jour de l’application reste indépendante de cette décision. La cible détaillée et les règles de comparaison sont suivies dans [Données du jeu : cible d’extraction et inventaire](../game-data-target.md).

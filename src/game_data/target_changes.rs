@@ -218,6 +218,7 @@ pub(super) fn record(
         .any(|r| r["kind"] == "error" || r["kind"] == "texture_error");
     let comparable = retained.is_empty() && !partial_images;
     let mut impossible_families = 0;
+    let mut changed_profiles = 0;
     let mut families = vec!["items", "skills", "abnormals", "loot_tables"];
     for source in ["CraftRecipe", "ConversionRecipe", "Quest"] {
         let family = crafting_quests::family(source).unwrap();
@@ -257,12 +258,17 @@ pub(super) fn record(
         let reference = prior.map(|p| versions.id(&p.observed)).transpose()?;
         let state = if old_db.is_none() && comparable {
             "initial"
-        } else if comparable && prior.is_some_and(|p| p.profile == profile) {
+        } else if comparable && prior.is_some_and(|p| !p.profile.is_empty()) {
             "comparable"
         } else {
             "impossible"
         };
-        let incomplete = state == "impossible" || prior.is_some_and(|p| p.state == "impossible");
+        let profile_changed =
+            comparable && prior.is_some_and(|p| !p.profile.is_empty() && p.profile != profile);
+        let incomplete = state == "impossible"
+            || prior.is_some_and(|p| p.state == "impossible")
+            || profile_changed;
+        changed_profiles += usize::from(profile_changed);
         impossible_families += usize::from(state == "impossible");
         db.execute(
             "INSERT INTO catalogue_comparisons VALUES(?1,?2,?3,?4,?5,?6)",
@@ -372,13 +378,13 @@ pub(super) fn record(
     coverage(
         db,
         "build_comparison",
-        if impossible_families == 0 && impossible == 0 {
+        if impossible_families == 0 && impossible == 0 && changed_profiles == 0 {
             "verified"
         } else {
             "partial"
         },
         &format!(
-            "{impossible} entries and {impossible_families} families not comparable; {} retained sources; latest observed change only; first import is a baseline; source/reader coverage changes are not attributed to a game patch; family reference/observed builds bound an interval, not an exact patch; interval_incomplete records known interrupted comparisons",
+            "{impossible} entries and {impossible_families} families not comparable; {changed_profiles} families changed comparison profile; {} retained sources; read profile changes can account for observed differences; missing entries are not declared deleted across profiles; latest observed change only; first import is a baseline; family reference/observed builds bound an interval, not an exact patch",
             retained.len()
         ),
     )?;
@@ -464,8 +470,8 @@ impl Recording<'_> {
                 .or_else(|| family_prior.map(|e| versions.id(&e.observed)))
                 .transpose()?;
             let can_compare = comparable
-                && family_prior.is_some_and(|e| e.profile == profile)
-                && prior.is_none_or(|e| e.profile == profile);
+                && family_prior.is_some_and(|e| !e.profile.is_empty())
+                && prior.is_none_or(|e| !e.profile.is_empty());
             let (state, change) = if !can_compare {
                 if !has_previous && comparable {
                     summary.initial += 1;

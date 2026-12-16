@@ -1,7 +1,7 @@
 # Suivi des changements du catalogue — #76
 
-Le suivi compare les extractions fiables d’une même famille et d’un même profil
-de lecture. Il conserve seulement le dernier changement observé, sans historique
+Le suivi compare les extractions fiables d’une même famille, y compris lorsque
+le profil de lecture a changé. Il conserve seulement le dernier changement observé, sans historique
 des anciennes valeurs ni détail des champs modifiés. L’identification du build
 et le rattachement des fichiers au manifeste restent les prérequis décrits dans
 [la cible d’extraction](game-data-target.md#versions-et-changements).
@@ -68,8 +68,8 @@ n’ont pas changé ; les liens permettent de retrouver les contextes concernés
 - `reference_build_id` : référence de la comparaison courante ;
 - `comparison_profile` : empreinte du lecteur, des structures et des mappings ;
 - `comparison_state` : `initial`, `comparable` ou `impossible` ;
-- `interval_incomplete` : comparaison interrompue connue, ou reprise après une
-  telle interruption. Il ne déduit pas les mises à jour manquantes depuis les
+- `interval_incomplete` : comparaison interrompue connue, reprise après une
+  telle interruption ou changement de profil de lecture. Il ne déduit pas les mises à jour manquantes depuis les
   valeurs numériques des IDs Steam.
 
 Le build de l’extraction tentée reste dans `catalogue_manifest`. Avec une source
@@ -86,12 +86,13 @@ cohérence ne peut plus être établie ; l’ancien catalogue reste alors actif.
 | Entrée absente d’une lecture comparable | Suppression ; la trace persiste sans répéter la suppression aux extractions suivantes. |
 | Réapparition après suppression | Ajout. |
 | Autre langue sélectionnée | Les traductions des deux langues ne sont pas comparées ; l’anglais et les autres données restent comparables. |
-| Nouveau lecteur, mapping ou profil de sources | Comparaison impossible ; nouvelle référence pour les entrées présentes. Aucune suppression n’est déduite des entrées anciennes devenues non comparables. |
+| Nouveau lecteur, mapping ou profil de sources | Comparer les entrées observées et signaler le changement de profil. Les écarts peuvent provenir du jeu ou de l’extraction. Conserver les entrées absentes en suivi sans déclarer leur suppression. |
 | Source conservée après échec | Comparaison impossible ; conserver les empreintes et builds fiables précédents, sans compter les entrées comme inchangées. |
 | Reprise après une extraction partielle | Comparer à la dernière référence fiable et signaler l’intervalle incomplet, sans attribuer le changement à une mise à jour précise. |
 
 `catalogue_coverage` / `build_comparison` est partiel lorsqu’une entrée ou une
-famille n’est pas comparable, y compris une famille vide. Une trace ancienne
+famille n’est pas comparable, y compris une famille vide, ou lorsque le profil
+de lecture a changé. Une trace ancienne
 absente dont le profil est incompatible reste non comparable tant qu’une
 identité fiable n’est pas rétablie ; elle n’est pas transformée en suppression.
 
@@ -109,8 +110,12 @@ coordinateur : build 100 fiable, tentative 200 partielle, build 300 fiable.
 La modification observée en 300 a pour référence 100, avec
 `interval_incomplete=true`. Une comparaison fiable suivante remet cet indicateur
 à faux. Les builds 100/200/300 sont des fixtures, pas des versions réelles du jeu.
-Un second client réel d’un autre build n’est pas disponible pour une comparaison
-terrain ; aucun changement réel entre deux patches n’est revendiqué.
+Le 16 décembre 2026, la comparaison en lecture seule des catalogues produits
+sur le PC de jeu (`26581260` et `27280135`) a confirmé le blocage de l’ancien
+suivi : 315 552 entrées et 42 familles déclarées non comparables alors que
+622 identifiants sont nouveaux et 3 056 empreintes de contenu diffèrent.
+La révision du lecteur, le mapping et la couverture diffèrent entre les deux
+exports. Ces écarts portent sur les résultats extraits.
 
 Validation du 25 novembre 2026 : **51 tests unitaires ciblés et 15 tests
 d’intégration réussis**, Clippy sans avertissement sous Linux et Windows,

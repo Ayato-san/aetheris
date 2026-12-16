@@ -699,15 +699,33 @@ fn target_changes_track_initial_add_modify_delete_reappearance_and_last_data_bui
     assert_eq!(change, ("added".into(), "400".into(), "300".into()));
 }
 #[test]
-fn target_language_and_source_coverage_changes_do_not_become_game_changes() {
+fn changed_profile_tracks_observed_entries_without_guessing_deletions() {
     let first = batch(vec![item(1), item(2)]);
     let (a, _) = project(&first, None, "100", "fr-FR");
     let (b, s) = project(&first, Some(&a), "200", "es-ES");
     assert_eq!((s.modified, s.unchanged), (0, 2));
-    let mut wider = batch(vec![item(1)]);
+    let mut changed = item(1);
+    changed["PermitLevelMin"] = json!(11);
+    let mut wider = batch(vec![changed, item(3)]);
     add(&mut wider, "ItemSet", vec![]);
+    wider.get_mut("Item").unwrap().mapping_sha256 = "c".repeat(64);
     let (c, s) = project(&wider, Some(&b), "300", "es-ES");
-    assert_eq!((s.modified, s.deleted, s.comparison_impossible), (0, 0, 2));
+    assert_eq!(
+        (s.added, s.modified, s.deleted, s.comparison_impossible),
+        (1, 1, 0, 1)
+    );
+    let observed: Vec<(i64, String, String, String)> = c
+        .prepare("SELECT e.source_id,e.change_type,old.steam_build,new.steam_build FROM catalogue_entries e JOIN client_version old ON old.id=e.change_reference_build_id JOIN client_version new ON new.id=e.change_build_id WHERE e.family='items' ORDER BY e.source_id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    assert_eq!(
+        observed,
+        [
+            (1, "modified".into(), "200".into(), "300".into()),
+            (3, "added".into(), "200".into(), "300".into())
+        ]
+    );
     let state:(bool,String)=c.query_row("SELECT present,comparison_state FROM catalogue_entries WHERE family='items' AND source_id=2",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
     assert_eq!(state, (true, "impossible".into()));
 }
@@ -1499,7 +1517,7 @@ fn abnormal_effects_and_levels_modify_the_abnormal_without_unrelated_entries() {
 }
 
 #[test]
-fn incompatible_profiles_report_partial_coverage_even_for_empty_families() {
+fn changed_profiles_report_partial_coverage_even_for_empty_families() {
     let data = batch(vec![]);
     let (first, _) = project(&data, None, "100", "fr-FR");
     let mut changed = data;
