@@ -130,6 +130,9 @@ fn family_key(family: Family) -> &'static str {
 }
 
 pub fn fold(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
     text.nfd()
         .filter(|c| !is_combining_mark(*c))
         .flat_map(char::to_lowercase)
@@ -321,7 +324,7 @@ impl Index {
                     "''"
                 };
                 let mut stmt = db.prepare(&format!(
-                    "SELECT n.id,n.localized,n.english,e.change_type,e.comparison_state,COALESCE(t.localized_state='fallback_en',0) OR NOT n.localized_available,{aliases} FROM ({sql}) n LEFT JOIN catalogue_entries e ON e.family=?1 AND e.source_id=n.id LEFT JOIN catalogue_texts t ON t.family=?1 AND t.source_id=n.id AND t.field='name' WHERE COALESCE(e.present,1)=1"
+                    "SELECT n.id,n.localized,n.english,e.change_type,e.comparison_state,COALESCE(t.localized_state='fallback_en',0) OR NOT n.localized_available,{aliases} FROM ({sql}) n LEFT JOIN catalogue_entries e ON e.family=?1 AND e.source_id=n.id LEFT JOIN catalogue_texts t ON n.localized_available AND t.family=?1 AND t.source_id=n.id AND t.field='name' WHERE COALESCE(e.present,1)=1"
                 ))?;
                 for row in stmt.query_map([family_key(family)], |r| {
                     let id = r.get(0)?;
@@ -340,10 +343,16 @@ impl Index {
                     } else {
                         None
                     };
+                    let folded = fold(&name);
+                    let folded_en = if name == name_en {
+                        folded.clone()
+                    } else {
+                        fold(&name_en)
+                    };
                     Ok(Record {
                         key: Key { family, id },
-                        folded: fold(&name),
-                        folded_en: fold(&name_en),
+                        folded,
+                        folded_en,
                         folded_aliases: fold(&r.get::<_, String>(6)?),
                         name,
                         name_en,
@@ -401,6 +410,10 @@ impl Index {
             "Comparaison partielle : certaines familles ou certains intervalles ne sont pas comparables."
         } else {"Derniers changements effectivement observés. Les entrées inchangées sont exclues."}.into();
         let mut changes = Vec::new();
+        let families_by_key: HashMap<_, _> = families()
+            .into_iter()
+            .map(|family| (family_key(family), family))
+            .collect();
         let mut stmt = db.prepare("SELECT e.family,e.source_id,e.change_type,o.steam_build,r.steam_build,COALESCE(c.interval_incomplete,1) OR e.comparison_state!='comparable' FROM catalogue_entries e JOIN client_version o ON o.id=e.change_build_id LEFT JOIN client_version r ON r.id=e.change_reference_build_id LEFT JOIN catalogue_comparisons c ON c.family=e.family WHERE e.change_type IS NOT NULL ORDER BY e.family,e.source_id")?;
         for row in stmt.query_map([], |r| {
             Ok((
@@ -413,7 +426,7 @@ impl Index {
             ))
         })? {
             let (family, id, kind, observed, reference, incomplete) = row?;
-            if let Some(family) = families().into_iter().find(|f| family_key(*f) == family) {
+            if let Some(&family) = families_by_key.get(family.as_str()) {
                 changes.push(Change {
                     key: Key { family, id },
                     kind,
@@ -445,17 +458,19 @@ impl Index {
             .enumerate()
             .map(|(i, r)| (r.key, i))
             .collect();
-        self.facets = families()
+        let mut by_family = HashMap::<Family, [BTreeSet<String>; 3]>::new();
+        for record in &self.records {
+            if record.rarity.is_none() && record.kind.is_none() && record.classes.is_empty() {
+                continue;
+            }
+            let values = by_family.entry(record.key.family).or_default();
+            values[0].extend(record.rarity.iter().cloned());
+            values[1].extend(record.kind.iter().cloned());
+            values[2].extend(record.classes.iter().cloned());
+        }
+        self.facets = by_family
             .into_iter()
-            .map(|family| {
-                let mut values: [BTreeSet<String>; 3] = Default::default();
-                for record in self.records.iter().filter(|r| r.key.family == family) {
-                    values[0].extend(record.rarity.iter().cloned());
-                    values[1].extend(record.kind.iter().cloned());
-                    values[2].extend(record.classes.iter().cloned());
-                }
-                (family, values.map(|set| set.into_iter().collect()))
-            })
+            .map(|(family, values)| (family, values.map(|set| set.into_iter().collect())))
             .collect();
     }
 

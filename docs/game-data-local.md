@@ -504,12 +504,17 @@ pas de reprendre une étape. Les points de reprise sont nettoyés après
 publication et ne déclenchent aucun travail au démarrage.
 Le répertoire de préparation SQLite reste plat pour respecter les limites de chemins Windows.
 
-L’application vérifie le hash, le format SQLite et l’identité d’un catalogue
-réutilisé. Le catalogue local courant est utilisé pour le client sélectionné ;
+L’application vérifie le SHA-256, le format SQLite et l’identité du catalogue
+publié au démarrage. La première inspection peut réutiliser cette vérification
+pendant la même session si le chemin, l’empreinte attendue et les métadonnées
+du fichier correspondent. Un fichier modifié est relu. Le calcul du SHA-256
+reste optimisé dans le build debug. La recherche prépare les noms et les
+facettes en arrière-plan. Le catalogue local courant est utilisé pour le client sélectionné ;
 un ancien catalogue peut rester accessible avec un signalement de péremption. Le dernier
 ensemble valide reste accessible pendant un traitement. Une annulation ou un
 échec ne remplace pas la base publiée. Le remplacement de `data.sqlite` utilise
-une copie temporaire synchronisée puis un remplacement atomique. Les lecteurs de
+une copie temporaire synchronisée puis un remplacement atomique. Le SHA-256
+du candidat est contrôlé pendant cette copie. Les lecteurs de
 l’application utilisent directement cette base publiée.
 
 Les données et **les noms** provenant d’un ancien client sont signalés dans

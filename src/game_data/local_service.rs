@@ -11,7 +11,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub enum Command {
@@ -60,7 +60,7 @@ impl Service {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Shared {
             snapshot: Mutex::new(Snapshot {
-                message: "Recherche des installations…".into(),
+                message: "Vérification du catalogue local…".into(),
                 ..Snapshot::default()
             }),
             cancel: Mutex::new(None),
@@ -180,12 +180,45 @@ impl Service {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct CatalogueFileStamp {
+    size: u64,
+    modified: SystemTime,
+    created: Option<SystemTime>,
+}
+
+impl CatalogueFileStamp {
+    fn read(path: &Path) -> io::Result<Self> {
+        let metadata = fs::metadata(path)?;
+        Ok(Self {
+            size: metadata.len(),
+            modified: metadata.modified()?,
+            created: metadata.created().ok(),
+        })
+    }
+}
+
+#[derive(Clone)]
+struct VerifiedCatalogue {
+    catalogue: Catalogue,
+    file: CatalogueFileStamp,
+}
+
+impl VerifiedCatalogue {
+    fn matches(&self, cache: &Catalogue) -> bool {
+        cache.path == self.catalogue.path
+            && cache.sha256 == self.catalogue.sha256
+            && cache.client == self.catalogue.client
+            && CatalogueFileStamp::read(&cache.path).is_ok_and(|stamp| stamp == self.file)
+    }
+}
+
 enum Task {
     Discover {
         prefs: Preferences,
         added: Option<PathBuf>,
     },
-    Inspect(Installation),
+    Inspect(Installation, Option<VerifiedCatalogue>),
     Profile {
         installation: Installation,
         path: PathBuf,
@@ -215,7 +248,7 @@ impl Task {
     }
     fn installation(&self) -> Option<&str> {
         match self {
-            Self::Inspect(i)
+            Self::Inspect(i, _)
             | Self::Profile {
                 installation: i, ..
             }
@@ -243,7 +276,7 @@ enum Output {
     PreparedPublication(Catalogue, disk::Publication),
     Activated(Catalogue),
     Report(String),
-    Bootstrap(Option<Catalogue>),
+    Bootstrap(Option<Catalogue>, Option<VerifiedCatalogue>),
 }
 struct Job {
     task: Task,
@@ -453,6 +486,7 @@ fn run(
     mut first: Option<Command>,
 ) -> Result<()> {
     let mut active = None;
+    let mut startup_verification = None;
     let mut job: Option<Job> = None;
     let mut queue = VecDeque::from([
         Task::Bootstrap(prefs.clone()),
@@ -462,7 +496,7 @@ fn run(
         },
     ]);
     let mut inspected = BTreeMap::<String, String>::new();
-    let mut message = "Recherche des installations…".to_owned();
+    let mut message = "Vérification du catalogue local…".to_owned();
     let mut last_scan = Instant::now();
     snapshot(shared, &prefs, &active, true, &message);
     loop {
@@ -514,7 +548,7 @@ fn run(
                             prefs.selected = Some(id);
                             prefs.dismissed = false;
                             if let Some(i) = selected(&prefs) {
-                                enqueue(&mut queue, Task::Inspect(i));
+                                enqueue(&mut queue, Task::Inspect(i, None));
                             }
                         }
                     }
@@ -628,12 +662,14 @@ fn run(
                 });
                 let is_manifest = matches!(result, Ok(Output::Manifest(_)));
                 match result {
-                    Ok(Output::Bootstrap(cache)) => {
+                    Ok(Output::Bootstrap(cache, verification)) => {
+                        startup_verification = verification;
                         if let Some(cache) = &cache {
                             if let Some(i) = prefs.installations.get_mut(&cache.installation) {
                                 i.catalogue = Some(cache.clone());
                             }
                             save_active(store, cache)?;
+                            message = cache.notice();
                         }
                         active = cache;
                     }
@@ -691,7 +727,7 @@ fn run(
                         if let Some(i) = selected(&prefs)
                             && inspected.get(&i.id) != Some(&i.stamp)
                         {
-                            enqueue(&mut queue, Task::Inspect(i));
+                            enqueue(&mut queue, Task::Inspect(i, None));
                         }
                         message=if prefs.installations.is_empty(){"Aucune installation détectée. Vous pouvez sélectionner un dossier copié."}else{"Choisissez le client dont vous souhaitez utiliser les données."}.into();
                     }
@@ -745,7 +781,7 @@ fn run(
                             inspected.remove(&i.id);
                             message =
                                 "Configuration détectée. Vérification de l’installation…".into();
-                            enqueue(&mut queue, Task::Inspect(i.clone()));
+                            enqueue(&mut queue, Task::Inspect(i.clone(), None));
                         }
                     }
                     Ok(Output::Built(result)) => {
@@ -872,7 +908,10 @@ fn run(
                 // Discovery and inspection always use current preferences.
                 match &mut task {
                     Task::Discover { prefs: queued, .. } => *queued = prefs.clone(),
-                    Task::Inspect(installation) => {
+                    Task::Inspect(installation, verified) => {
+                        // Only the first inspection may use the digest calculated
+                        // at startup. Later jobs verify their candidate normally.
+                        *verified = startup_verification.take();
                         if let Some(current) = prefs.installations.get(&installation.id) {
                             *installation = current.clone();
                         }
@@ -1005,7 +1044,7 @@ fn clone_task(t: &Task) -> Task {
             prefs: prefs.clone(),
             added: added.clone(),
         },
-        Task::Inspect(i) => Task::Inspect(i.clone()),
+        Task::Inspect(i, verified) => Task::Inspect(i.clone(), verified.clone()),
         Task::Profile {
             installation,
             path,
@@ -1042,8 +1081,13 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
         }
         Task::Bootstrap(prefs) => {
             let path = super::shared_path(store);
+            let initial_stamp = CatalogueFileStamp::read(&path).ok();
             if let Ok(client) = disk::catalogue_identity(&path) {
                 let sha256 = disk::hash(&path, control)?;
+                let checked_stamp = CatalogueFileStamp::read(&path).ok();
+                if initial_stamp != checked_stamp {
+                    return Err("Le catalogue local a changé pendant sa vérification.".into());
+                }
                 let canonical = path.canonicalize()?;
                 let recorded = super::active_from(store).ok().flatten();
                 let cache =
@@ -1066,9 +1110,13 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
                             stamp: "unassigned".into(),
                             source_fingerprint: None,
                         });
-                return Ok(Output::Bootstrap(Some(cache)));
+                let verified = checked_stamp.map(|file| VerifiedCatalogue {
+                    catalogue: cache.clone(),
+                    file,
+                });
+                return Ok(Output::Bootstrap(Some(cache), verified));
             }
-            Ok(Output::Bootstrap(None))
+            Ok(Output::Bootstrap(None, None))
         }
         Task::Discover { prefs, added } => {
             let mut found = if added.is_some() {
@@ -1092,13 +1140,13 @@ fn execute(store: &Path, task: Task, control: &mut Control<'_>) -> Result<Output
             }
             Ok(Output::Discovered { found, added })
         }
-        Task::Inspect(i) => {
+        Task::Inspect(i, verified) => {
             let stamp = disk::stamp_installation(&i)?;
             let client = disk::identity(&i);
-            let mut local = i
-                .catalogue
-                .clone()
-                .filter(|c| disk::cached(store, c, control).is_ok());
+            let mut local = i.catalogue.clone().filter(|c| {
+                verified.as_ref().is_some_and(|checked| checked.matches(c))
+                    || disk::cached(store, c, control).is_ok()
+            });
             if let Some(c) = &mut local {
                 // Discovery is metadata-only. Full archive verification also
                 // waits for a new explicit launch, including legacy migrations.
@@ -1240,12 +1288,18 @@ mod tests {
         let saved = load(&store).unwrap();
         assert_eq!(selected(&saved).unwrap().catalogue, Some(published.clone()));
         assert!(saved.installations[&other_id].catalogue.is_none());
-        let Output::Bootstrap(Some(restarted)) =
+        let installation = selected(&saved).unwrap();
+        let packs = installation.root.join("Content/Paks");
+        fs::create_dir_all(&packs).unwrap();
+        fs::write(packs.join("test.pak"), b"fixture").unwrap();
+        let Output::Bootstrap(Some(restarted), verified) =
             execute(&store, Task::Bootstrap(saved), &mut control).unwrap()
         else {
             panic!("expected existing database")
         };
         assert_eq!(restarted, published);
+        let verified = verified.unwrap();
+        assert!(verified.matches(&published));
         assert_eq!(fs::read_dir(&store).unwrap().count(), 0);
         let db = rusqlite::Connection::open(&restarted.path).unwrap();
         assert_eq!(
@@ -1259,6 +1313,34 @@ mod tests {
         fs::create_dir_all(next.parent().unwrap()).unwrap();
         disk::copy(&restarted.path, &next, &mut control).unwrap();
         assert_eq!(disk::catalogue_identity(&next).unwrap(), restarted.client);
+        let mut events = Vec::new();
+        let Output::Inspected { local, .. } = execute(
+            &store,
+            Task::Inspect(installation.clone(), Some(verified.clone())),
+            &mut Control::new(&cancel, &mut |_| {}).with_timing(&mut |event| events.push(event)),
+        )
+        .unwrap() else {
+            panic!("expected inspection of the verified catalogue");
+        };
+        assert!(local.is_some());
+        assert!(!events.iter().any(|e| e.block == "filesystem.hash_bytes"));
+
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&restarted.path)
+            .unwrap()
+            .set_len(0)
+            .unwrap();
+        let Output::Inspected { local, .. } = execute(
+            &store,
+            Task::Inspect(installation, Some(verified)),
+            &mut Control::new(&cancel, &mut |_| {}).with_timing(&mut |event| events.push(event)),
+        )
+        .unwrap() else {
+            panic!("expected revalidation of the modified catalogue");
+        };
+        assert!(local.is_none());
+        assert!(events.iter().any(|e| e.block == "filesystem.hash_bytes"));
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1339,7 +1421,7 @@ mod tests {
         let mut events = Vec::new();
         execute(
             &store,
-            Task::Inspect(selected(&saved).unwrap()),
+            Task::Inspect(selected(&saved).unwrap(), None),
             &mut Control::new(&cancel, &mut |_| {}).with_timing(&mut |event| events.push(event)),
         )
         .unwrap();
@@ -1384,7 +1466,7 @@ mod tests {
         let mut events = Vec::new();
         let Output::Inspected { local, .. } = execute(
             &store,
-            Task::Inspect(selected(&saved).unwrap()),
+            Task::Inspect(selected(&saved).unwrap(), None),
             &mut Control::new(&cancel, &mut |_| {}).with_timing(&mut |event| events.push(event)),
         )
         .unwrap() else {

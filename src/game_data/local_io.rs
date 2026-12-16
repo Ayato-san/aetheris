@@ -367,7 +367,7 @@ fn schemas(
     }
     Ok(builtin)
 }
-pub(super) fn cached(store: &Path, cache: &Catalogue, control: &mut Control<'_>) -> Result<()> {
+fn catalogue_cache_path(store: &Path, cache: &Catalogue) -> Result<PathBuf> {
     let path = cache.path.canonicalize().map_err(|error| {
         io::Error::new(
             error.kind(),
@@ -380,15 +380,23 @@ pub(super) fn cached(store: &Path, cache: &Catalogue, control: &mut Control<'_>)
     {
         return Err("Catalogue cache resolves outside application storage".into());
     }
-    control.check()?;
-    if hash(&cache.path, control)? != cache.sha256 {
-        return Err("Catalogue cache checksum mismatch".into());
-    }
-    let client = catalogue_identity(&cache.path)?;
-    if client != cache.client {
+    Ok(path)
+}
+
+fn check_cache_identity(path: &Path, cache: &Catalogue) -> Result<()> {
+    if catalogue_identity(path)? != cache.client {
         return Err("Catalogue cache client identity changed".into());
     }
     Ok(())
+}
+
+pub(super) fn cached(store: &Path, cache: &Catalogue, control: &mut Control<'_>) -> Result<()> {
+    let path = catalogue_cache_path(store, cache)?;
+    control.check()?;
+    if hash(&path, control)? != cache.sha256 {
+        return Err("Catalogue cache checksum mismatch".into());
+    }
+    check_cache_identity(&path, cache)
 }
 
 /// A previous catalogue supplies change tracking, but is not an extraction input.
@@ -527,9 +535,14 @@ pub(super) fn prepare_publication(
     cache: &Catalogue,
     control: &mut Control<'_>,
 ) -> Result<Publication> {
-    cached(store, cache, control)?;
+    let source = catalogue_cache_path(store, cache)?;
+    control.check()?;
+    check_cache_identity(&source, cache)?;
     let destination = super::shared_path(store);
-    let temporary = if destination.canonicalize().ok() == Some(cache.path.canonicalize()?) {
+    let temporary = if destination.canonicalize().ok().as_ref() == Some(&source) {
+        if hash(&source, control)? != cache.sha256 {
+            return Err("Catalogue cache checksum mismatch".into());
+        }
         None
     } else {
         Some(
@@ -544,7 +557,7 @@ pub(super) fn prepare_publication(
         destination,
     };
     if let Some(path) = &publication.temporary
-        && copy(&cache.path, path, control)? != cache.sha256
+        && copy(&source, path, control)? != cache.sha256
     {
         return Err("Catalogue changed during publication".into());
     }

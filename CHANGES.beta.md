@@ -11,6 +11,9 @@
 
 ### Modify
 
+- Le catalogue local s’ouvre plus vite en mode debug. Aetheris évite de relire
+  le même catalogue juste après sa vérification et prépare plus vite la recherche.
+
 - Extraction locale : un seul inventaire complet des archives à la fin
   d’une extraction neuve, après vérification rapide de l’installation Steam.
 

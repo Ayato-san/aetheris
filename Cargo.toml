@@ -102,3 +102,7 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.bcdec_rs]
 opt-level = 2
+
+# Verify large published catalogues without debug-mode hashing overhead.
+[profile.dev.package.sha2]
+opt-level = 3
