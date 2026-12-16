@@ -237,11 +237,11 @@ pub struct RelationPage {
 // relationships; never materialize its complete result set in the UI worker.
 const RELATIONS: &str = "WITH display_relations AS (
  SELECT 'DungeonRewardPool' AS kind,r.name_en,r.name_localized,NULL AS related_item_id,MIN(e.quantity_min) AS quantity_min,MAX(e.quantity_max) AS quantity_max,CAST(SUM(e.weight) AS TEXT) AS weight_raw,SUM(e.probability_percent) AS probability_percent,p.code AS pool_code,r.guaranteed_draws,r.extra_draw_percent,r.quantity_min AS pool_quantity,r.race,r.source_path,0 AS priority,
-        json_array(json_array(r.source_name,r.source_row)) AS source_rows,r.dungeon_id
+        json_array(json_array(r.source_name,r.source_row)) AS source_rows,r.dungeon_id,r.reward_group
  FROM dungeon_reward_rolls r JOIN reward_pools p ON p.id=r.pool_id JOIN reward_pool_entries e ON e.pool_id=p.id WHERE ?2='source' AND e.item_id=?1 AND r.allocation_raw>0 GROUP BY r.id
- UNION ALL SELECT 'DungeonDirectReward',r.name_en,r.name_localized,NULL,r.quantity_min,r.quantity_max,CAST(r.allocation_raw AS TEXT),NULL,NULL,r.guaranteed_draws,r.extra_draw_percent,NULL,r.race,r.source_path,0,json_array(json_array(r.source_name,r.source_row)),r.dungeon_id FROM dungeon_reward_rolls r WHERE ?2='source' AND r.item_id=?1 AND r.allocation_raw>0
+ UNION ALL SELECT 'DungeonDirectReward',r.name_en,r.name_localized,NULL,r.quantity_min,r.quantity_max,CAST(r.allocation_raw AS TEXT),NULL,NULL,r.guaranteed_draws,r.extra_draw_percent,NULL,r.race,r.source_path,0,json_array(json_array(r.source_name,r.source_row)),r.dungeon_id,r.reward_group FROM dungeon_reward_rolls r WHERE ?2='source' AND r.item_id=?1 AND r.allocation_raw>0
  UNION ALL SELECT kind,name_en,name_localized,related_item_id,quantity_min,quantity_max,weight_raw,probability_percent,NULL,NULL,NULL,NULL,NULL,NULL,1,
-        json_group_array(DISTINCT json_array(source_name,source_row)),NULL FROM item_relations b WHERE item_id=?1 AND direction=?2 AND NOT (?2='source' AND ((source_name='RewardPackageItem' AND EXISTS(SELECT 1 FROM reward_pools p JOIN dungeon_reward_rolls r ON r.pool_id=p.id WHERE p.source_row=b.source_row AND r.allocation_raw>0)) OR (source_name='RewardItem' AND EXISTS(SELECT 1 FROM dungeon_reward_rolls r WHERE r.source_name='RewardItem' AND r.source_row=b.source_row AND r.item_id=b.item_id AND r.allocation_raw>0)))) GROUP BY kind,name_en,name_localized,related_item_id,quantity_min,quantity_max,weight_raw,probability_percent
+        json_group_array(DISTINCT json_array(source_name,source_row)) FILTER (WHERE ?2='source'),NULL,NULL FROM item_relations b WHERE item_id=?1 AND direction=?2 AND NOT (?2='source' AND ((source_name='RewardPackageItem' AND EXISTS(SELECT 1 FROM reward_pools p JOIN dungeon_reward_rolls r ON r.pool_id=p.id WHERE p.source_row=b.source_row AND r.allocation_raw>0)) OR (source_name='RewardItem' AND EXISTS(SELECT 1 FROM dungeon_reward_rolls r WHERE r.source_name='RewardItem' AND r.source_row=b.source_row AND r.item_id=b.item_id AND r.allocation_raw>0)))) GROUP BY kind,name_en,name_localized,related_item_id,quantity_min,quantity_max,weight_raw,probability_percent
 )";
 pub(super) fn page(
     db: &Connection,
@@ -263,11 +263,13 @@ pub(super) fn page(
         i64::try_from(offset)?
     ])?;
     while let Some(r) = rows.next()? {
-        total = r.get::<_, i64>(17)? as usize;
+        total = r.get::<_, i64>(18)? as usize;
         if direction == "source" {
             provenance.push((
                 serde_json::from_str::<Vec<(String, usize)>>(r.get_ref(15)?.as_str()?)?,
-                r.get::<_, Option<i64>>(16)?,
+                r.get::<_, Option<i64>>(16)?
+                    .map(|id| Ok::<_, rusqlite::Error>((id, r.get::<_, String>(17)?)))
+                    .transpose()?,
             ));
         }
         let dungeon = if let Some(guaranteed_draws) = r.get::<_, Option<i64>>(9)? {
@@ -314,7 +316,52 @@ pub(super) fn page(
     Ok(RelationPage { entries, total })
 }
 
-type RelationSources = (Vec<(String, usize)>, Option<i64>);
+type RelationSources = (Vec<(String, usize)>, Option<(i64, String)>);
+
+fn dungeon_reward_cubes(
+    db: &Connection,
+    provenance: &[RelationSources],
+) -> Result<BTreeMap<(i64, String), String>> {
+    let dungeons: BTreeSet<_> = provenance
+        .iter()
+        .filter_map(|(_, dungeon)| dungeon.as_ref().map(|(id, _)| id.to_string()))
+        .collect();
+    if dungeons.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let cubes = target_export::source_rows(db, "RewardOdEnergyCube")?;
+    let cubes: BTreeMap<_, _> = cubes
+        .iter()
+        .filter_map(|row| {
+            row["Name"]
+                .as_str()
+                .map(|key| (key.to_ascii_lowercase(), (key, row)))
+        })
+        .collect();
+    let mut groups = BTreeMap::new();
+    for row in target_export::source_rows(db, "Dungeon")? {
+        let Some(id) = definition_key(&row, "ID").filter(|id| dungeons.contains(id)) else {
+            continue;
+        };
+        let Some((key, cube)) = row["RewardOdEnergyCube"]
+            .as_str()
+            .and_then(|code| cubes.get(&code.to_ascii_lowercase()))
+        else {
+            continue;
+        };
+        let id = id.parse()?;
+        let common = cube["RewardCommon"].as_str();
+        let middle = cube["RewardMiddleBossList"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|boss| boss["RewardName"].as_str());
+        for group in common.into_iter().chain(middle) {
+            groups.insert((id, group.to_owned()), (*key).to_owned());
+        }
+    }
+    Ok(groups)
+}
 
 fn attach_loot_changes(
     db: &Connection,
@@ -334,6 +381,11 @@ fn attach_loot_changes(
          JOIN catalogue_entries e ON e.family='loot_tables' AND e.source_id=t.id
          WHERE t.source_name=?1 AND e.present AND e.change_build_id IS NOT NULL LIMIT 1",
     )?;
+    let cubes = if has_changes.exists(["RewardOdEnergyCube"])? {
+        dungeon_reward_cubes(db, &provenance)?
+    } else {
+        BTreeMap::new()
+    };
     let mut keys = BTreeMap::new();
     for (source, positions) in positions {
         if !has_changes.exists([&source])? {
@@ -366,8 +418,11 @@ fn attach_loot_changes(
                 Some((source.as_str(), keys.get(source)?.get(row)?.clone()))
             })
             .collect();
-        if let Some(id) = dungeon {
+        if let Some((id, group)) = dungeon {
             definitions.insert(("Dungeon", id.to_string()));
+            if let Some(cube) = cubes.get(&(id, group)) {
+                definitions.insert(("RewardOdEnergyCube", cube.clone()));
+            }
         }
         if let Some(code) = entry.dungeon.as_ref().and_then(|d| d.pool_code.as_ref()) {
             definitions.insert(("RewardPackageItem", code.clone()));
@@ -524,17 +579,33 @@ mod dungeon_tests {
 
         db.execute_batch(
             "INSERT INTO client_version VALUES(1,'100'),(2,'200'),(3,'300');
-             INSERT INTO loot_tables VALUES(1,'Dungeon','600082',2),(2,'RewardPackage','boss',2),(3,'RewardPackageItem','pool',3);
+             INSERT INTO loot_tables VALUES(1,'Dungeon','600082',2),(2,'RewardPackage','boss',2),(3,'RewardPackageItem','pool',3),(4,'RewardOdEnergyCube','cube',3);
              INSERT INTO catalogue_entries VALUES
                  ('loot_tables',1,'a','a','fr-FR','profile',1,3,2,'modified',2,1,'comparable',2),
                  ('loot_tables',2,'b','b','fr-FR','profile',1,3,2,'modified',2,1,'comparable',2),
-                 ('loot_tables',3,'c','c','fr-FR','profile',1,3,2,'modified',3,2,'comparable',3);
+                 ('loot_tables',3,'c','c','fr-FR','profile',1,3,2,'modified',3,2,'comparable',3),
+                 ('loot_tables',4,'d','d','fr-FR','profile',1,3,2,'modified',3,2,'comparable',3);
              INSERT INTO catalogue_comparisons VALUES('loot_tables','profile',3,2,'comparable',0);"
         ).unwrap();
         db.execute(
             "INSERT INTO catalogue_sources VALUES('RewardPackage',3,'mapping','payload','Package',1,'decoded',1,?1)",
             [lz4_flex::compress_prepend_size(br#"[{"Name":"boss"}]"#)],
         ).unwrap();
+        for (source, payload) in [
+            (
+                "Dungeon",
+                br#"[{"ID":{"Value":600082},"RewardOdEnergyCube":"Cube"}]"#.as_slice(),
+            ),
+            (
+                "RewardOdEnergyCube",
+                br#"[{"Name":"cube","RewardMiddleBossList":[{"RewardName":"boss"}]}]"#.as_slice(),
+            ),
+        ] {
+            db.execute(
+                "INSERT INTO catalogue_sources VALUES(?1,3,'mapping','payload','Reward',1,'decoded',1,?2)",
+                rusqlite::params![source, lz4_flex::compress_prepend_size(payload)],
+            ).unwrap();
+        }
         let card = page(&db, 1, "source", 0).unwrap().entries;
         let changes: Vec<_> = card[0]
             .loot_changes
@@ -545,6 +616,7 @@ mod dungeon_tests {
             changes,
             vec![
                 ("Dungeon", "200"),
+                ("RewardOdEnergyCube", "300"),
                 ("RewardPackage", "200"),
                 ("RewardPackageItem", "300")
             ]

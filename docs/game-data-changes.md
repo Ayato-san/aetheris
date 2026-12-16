@@ -64,8 +64,8 @@ n’ont pas changé ; les liens permettent de retrouver les contextes concernés
 
 Dans la fiche d’objet, l’onglet **Obtention** affiche le dernier changement connu
 des définitions de loot rattachées aux lignes actuellement disponibles. Pour un
-donjon, la définition du donjon, l’attribution et la pool peuvent porter des
-changements distincts. Chaque indication reprend les builds et les limites de
+donjon, sa définition, le groupe de récompenses de boss, l’attribution et la
+pool peuvent porter des changements distincts. Chaque indication reprend les builds et les limites de
 comparaison. Les suppressions de définitions restent consultables dans
 **Nouveautés du catalogue**.
 
