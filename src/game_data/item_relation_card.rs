@@ -1,6 +1,8 @@
 //! Read-only, aggregated relationships for the item inspection panel.
 use super::display_numbers::{Presentation, number};
 use super::*;
+use rusqlite::OptionalExtension;
+use target_export::loot_changes::{definition_key, source_key_field};
 
 #[derive(Debug)]
 pub struct DungeonReward {
@@ -12,6 +14,15 @@ pub struct DungeonReward {
     pub race: String,
 }
 #[derive(Debug)]
+pub struct LootChange {
+    pub source: String,
+    pub kind: String,
+    pub build: String,
+    pub reference: Option<String>,
+    pub incomplete: bool,
+}
+
+#[derive(Debug)]
 pub struct ItemRelation {
     pub kind: String,
     pub name_en: String,
@@ -22,6 +33,7 @@ pub struct ItemRelation {
     pub weight_raw: Option<String>,
     pub probability_percent: Option<f64>,
     pub dungeon: Option<DungeonReward>,
+    pub loot_changes: Vec<LootChange>,
 }
 impl ItemRelation {
     pub fn name(&self, english: bool) -> &str {
@@ -224,10 +236,12 @@ pub struct RelationPage {
 // Count and paginate in SQLite. A currency can have tens of thousands of
 // relationships; never materialize its complete result set in the UI worker.
 const RELATIONS: &str = "WITH display_relations AS (
- SELECT 'DungeonRewardPool' AS kind,r.name_en,r.name_localized,NULL AS related_item_id,MIN(e.quantity_min) AS quantity_min,MAX(e.quantity_max) AS quantity_max,CAST(SUM(e.weight) AS TEXT) AS weight_raw,SUM(e.probability_percent) AS probability_percent,p.code AS pool_code,r.guaranteed_draws,r.extra_draw_percent,r.quantity_min AS pool_quantity,r.race,r.source_path,0 AS priority
+ SELECT 'DungeonRewardPool' AS kind,r.name_en,r.name_localized,NULL AS related_item_id,MIN(e.quantity_min) AS quantity_min,MAX(e.quantity_max) AS quantity_max,CAST(SUM(e.weight) AS TEXT) AS weight_raw,SUM(e.probability_percent) AS probability_percent,p.code AS pool_code,r.guaranteed_draws,r.extra_draw_percent,r.quantity_min AS pool_quantity,r.race,r.source_path,0 AS priority,
+        json_array(json_array(r.source_name,r.source_row)) AS source_rows,r.dungeon_id
  FROM dungeon_reward_rolls r JOIN reward_pools p ON p.id=r.pool_id JOIN reward_pool_entries e ON e.pool_id=p.id WHERE ?2='source' AND e.item_id=?1 AND r.allocation_raw>0 GROUP BY r.id
- UNION ALL SELECT 'DungeonDirectReward',r.name_en,r.name_localized,NULL,r.quantity_min,r.quantity_max,CAST(r.allocation_raw AS TEXT),NULL,NULL,r.guaranteed_draws,r.extra_draw_percent,NULL,r.race,r.source_path,0 FROM dungeon_reward_rolls r WHERE ?2='source' AND r.item_id=?1 AND r.allocation_raw>0
- UNION ALL SELECT kind,name_en,name_localized,related_item_id,quantity_min,quantity_max,weight_raw,probability_percent,NULL,NULL,NULL,NULL,NULL,NULL,1 FROM item_relations b WHERE item_id=?1 AND direction=?2 AND NOT (?2='source' AND ((source_name='RewardPackageItem' AND EXISTS(SELECT 1 FROM reward_pools p JOIN dungeon_reward_rolls r ON r.pool_id=p.id WHERE p.source_row=b.source_row AND r.allocation_raw>0)) OR (source_name='RewardItem' AND EXISTS(SELECT 1 FROM dungeon_reward_rolls r WHERE r.source_name='RewardItem' AND r.source_row=b.source_row AND r.item_id=b.item_id AND r.allocation_raw>0)))) GROUP BY kind,name_en,name_localized,related_item_id,quantity_min,quantity_max,weight_raw,probability_percent
+ UNION ALL SELECT 'DungeonDirectReward',r.name_en,r.name_localized,NULL,r.quantity_min,r.quantity_max,CAST(r.allocation_raw AS TEXT),NULL,NULL,r.guaranteed_draws,r.extra_draw_percent,NULL,r.race,r.source_path,0,json_array(json_array(r.source_name,r.source_row)),r.dungeon_id FROM dungeon_reward_rolls r WHERE ?2='source' AND r.item_id=?1 AND r.allocation_raw>0
+ UNION ALL SELECT kind,name_en,name_localized,related_item_id,quantity_min,quantity_max,weight_raw,probability_percent,NULL,NULL,NULL,NULL,NULL,NULL,1,
+        json_group_array(DISTINCT json_array(source_name,source_row)),NULL FROM item_relations b WHERE item_id=?1 AND direction=?2 AND NOT (?2='source' AND ((source_name='RewardPackageItem' AND EXISTS(SELECT 1 FROM reward_pools p JOIN dungeon_reward_rolls r ON r.pool_id=p.id WHERE p.source_row=b.source_row AND r.allocation_raw>0)) OR (source_name='RewardItem' AND EXISTS(SELECT 1 FROM dungeon_reward_rolls r WHERE r.source_name='RewardItem' AND r.source_row=b.source_row AND r.item_id=b.item_id AND r.allocation_raw>0)))) GROUP BY kind,name_en,name_localized,related_item_id,quantity_min,quantity_max,weight_raw,probability_percent
 )";
 pub(super) fn page(
     db: &Connection,
@@ -240,6 +254,7 @@ pub(super) fn page(
     );
     let mut total = 0;
     let mut entries = Vec::with_capacity(RELATION_PAGE_SIZE);
+    let mut provenance = Vec::new();
     let mut statement = db.prepare(&sql)?;
     let mut rows = statement.query(rusqlite::params![
         id,
@@ -248,7 +263,13 @@ pub(super) fn page(
         i64::try_from(offset)?
     ])?;
     while let Some(r) = rows.next()? {
-        total = r.get::<_, i64>(15)? as usize;
+        total = r.get::<_, i64>(17)? as usize;
+        if direction == "source" {
+            provenance.push((
+                serde_json::from_str::<Vec<(String, usize)>>(r.get_ref(15)?.as_str()?)?,
+                r.get::<_, Option<i64>>(16)?,
+            ));
+        }
         let dungeon = if let Some(guaranteed_draws) = r.get::<_, Option<i64>>(9)? {
             let path: String = r.get(13)?;
             Some(DungeonReward {
@@ -276,6 +297,7 @@ pub(super) fn page(
             weight_raw: r.get(6)?,
             probability_percent: r.get::<_, Option<f64>>(7)?.map(|p| p.clamp(0.0, 100.0)),
             dungeon,
+            loot_changes: Vec::new(),
         });
     }
     // A stale page offset must not incorrectly report an empty catalogue.
@@ -286,7 +308,86 @@ pub(super) fn page(
             |r| r.get::<_, i64>(0),
         )? as usize;
     }
+    if !provenance.is_empty() {
+        attach_loot_changes(db, &mut entries, provenance)?;
+    }
     Ok(RelationPage { entries, total })
+}
+
+type RelationSources = (Vec<(String, usize)>, Option<i64>);
+
+fn attach_loot_changes(
+    db: &Connection,
+    entries: &mut [ItemRelation],
+    provenance: Vec<RelationSources>,
+) -> Result<()> {
+    let mut positions = BTreeMap::<String, BTreeSet<usize>>::new();
+    for (sources, _) in &provenance {
+        for (source, row) in sources {
+            if source_key_field(source).is_some() {
+                positions.entry(source.clone()).or_default().insert(*row);
+            }
+        }
+    }
+    let mut has_changes = db.prepare(
+        "SELECT 1 FROM loot_tables t
+         JOIN catalogue_entries e ON e.family='loot_tables' AND e.source_id=t.id
+         WHERE t.source_name=?1 AND e.present AND e.change_build_id IS NOT NULL LIMIT 1",
+    )?;
+    let mut keys = BTreeMap::new();
+    for (source, positions) in positions {
+        if !has_changes.exists([&source])? {
+            continue;
+        }
+        let field = source_key_field(&source).expect("tracked loot source");
+        // Source row numbers address this extraction's payload only. The
+        // comparison itself is stored by the definition's natural key.
+        let rows = target_export::source_rows(db, &source)?;
+        let by_position: BTreeMap<_, _> = positions
+            .into_iter()
+            .filter_map(|pos| Some((pos, definition_key(rows.get(pos)?, field)?)))
+            .collect();
+        keys.insert(source, by_position);
+    }
+    let mut lookup = db.prepare(
+        "SELECT e.change_type,b.steam_build,r.steam_build,
+                COALESCE(c.interval_incomplete,1) OR e.comparison_state!='comparable'
+         FROM loot_tables t
+         JOIN catalogue_entries e ON e.family='loot_tables' AND e.source_id=t.id
+         JOIN client_version b ON b.id=e.change_build_id
+         LEFT JOIN client_version r ON r.id=e.change_reference_build_id
+         LEFT JOIN catalogue_comparisons c ON c.family=e.family
+         WHERE t.source_name=?1 AND t.source_key=?2 AND e.present",
+    )?;
+    for (entry, (sources, dungeon)) in entries.iter_mut().zip(provenance) {
+        let mut definitions: BTreeSet<_> = sources
+            .iter()
+            .filter_map(|(source, row)| {
+                Some((source.as_str(), keys.get(source)?.get(row)?.clone()))
+            })
+            .collect();
+        if let Some(id) = dungeon {
+            definitions.insert(("Dungeon", id.to_string()));
+        }
+        if let Some(code) = entry.dungeon.as_ref().and_then(|d| d.pool_code.as_ref()) {
+            definitions.insert(("RewardPackageItem", code.clone()));
+        }
+        for (source, key) in definitions {
+            let change = lookup
+                .query_row([source, &key], |r| {
+                    Ok(LootChange {
+                        source: source.into(),
+                        kind: r.get(0)?,
+                        build: r.get(1)?,
+                        reference: r.get(2)?,
+                        incomplete: r.get(3)?,
+                    })
+                })
+                .optional()?;
+            entry.loot_changes.extend(change);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -326,6 +427,46 @@ mod tests {
         assert_eq!(page(&db, 1, "use", 0).unwrap().total, 0);
     }
     #[test]
+    fn obtaining_keeps_deduplicated_rows_and_reads_their_tracked_loot_definitions() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("items.sql")).unwrap();
+        db.execute_batch(include_str!("catalogue.sql")).unwrap();
+        db.pragma_update(None, "foreign_keys", false).unwrap();
+        db.execute_batch(
+            "INSERT INTO client_version VALUES(1,'100'),(2,'200');
+             INSERT INTO loot_tables VALUES(1,'NpcLoot','101',2),(2,'NpcLoot','102',1);
+             INSERT INTO catalogue_entries VALUES
+                 ('loot_tables',1,'a','a','fr-FR','profile',1,2,1,'modified',2,1,'comparable',2),
+                 ('loot_tables',2,'b','b','fr-FR','profile',1,2,1,NULL,NULL,NULL,'comparable',1);
+             INSERT INTO catalogue_comparisons VALUES('loot_tables','profile',2,1,'comparable',1);
+             INSERT INTO item_relations VALUES
+                 (1,'source','MonsterGetRoutes','NpcLoot',0,'item','Guard',NULL,NULL,1,1,NULL,'not_provided',NULL),
+                 (1,'source','MonsterGetRoutes','NpcLoot',1,'item','Guard',NULL,NULL,1,1,NULL,'not_provided',NULL),
+                 (1,'source','MonsterGetRoutes','NpcLoot',0,'another','Other',NULL,NULL,1,1,NULL,'not_provided',NULL),
+                 (1,'use','MonsterGetRoutes','NpcLoot',1,'item','Guard',NULL,NULL,1,1,NULL,'not_provided',NULL);"
+        ).unwrap();
+        // Physical source order differs from loot_tables IDs.
+        let payload = br#"[{"NpcId":{"Value":102}},{"NpcId":{"Value":101}}]"#;
+        db.execute(
+            "INSERT INTO catalogue_sources VALUES('NpcLoot',2,'mapping','payload','Npc',1,'decoded',2,?1)",
+            [lz4_flex::compress_prepend_size(payload)],
+        ).unwrap();
+        let card = page(&db, 1, "source", 0).unwrap();
+        assert_eq!(card.total, 2);
+        let change = &card.entries[0].loot_changes[0];
+        assert_eq!(card.entries[0].loot_changes.len(), 1);
+        assert_eq!(change.kind, "modified");
+        assert_eq!(change.build, "200");
+        assert_eq!(change.reference.as_deref(), Some("100"));
+        assert!(change.incomplete);
+        assert!(card.entries[1].loot_changes.is_empty());
+        assert!(
+            page(&db, 1, "use", 0).unwrap().entries[0]
+                .loot_changes
+                .is_empty()
+        );
+    }
+    #[test]
     fn unknown_weights_are_never_presented_as_drop_percentages() {
         let mut r = ItemRelation {
             kind: "RewardPackageDefinition".into(),
@@ -337,6 +478,7 @@ mod tests {
             weight_raw: Some("100000000".into()),
             probability_percent: None,
             dungeon: None,
+            loot_changes: Vec::new(),
         };
         assert_eq!(
             r.probability(false, "fr-FR"),
@@ -379,5 +521,33 @@ mod dungeon_tests {
                 .starts_with("Pool 4")
         );
         assert!(page(&db, 1, "use", 0).unwrap().entries.is_empty());
+
+        db.execute_batch(
+            "INSERT INTO client_version VALUES(1,'100'),(2,'200'),(3,'300');
+             INSERT INTO loot_tables VALUES(1,'Dungeon','600082',2),(2,'RewardPackage','boss',2),(3,'RewardPackageItem','pool',3);
+             INSERT INTO catalogue_entries VALUES
+                 ('loot_tables',1,'a','a','fr-FR','profile',1,3,2,'modified',2,1,'comparable',2),
+                 ('loot_tables',2,'b','b','fr-FR','profile',1,3,2,'modified',2,1,'comparable',2),
+                 ('loot_tables',3,'c','c','fr-FR','profile',1,3,2,'modified',3,2,'comparable',3);
+             INSERT INTO catalogue_comparisons VALUES('loot_tables','profile',3,2,'comparable',0);"
+        ).unwrap();
+        db.execute(
+            "INSERT INTO catalogue_sources VALUES('RewardPackage',3,'mapping','payload','Package',1,'decoded',1,?1)",
+            [lz4_flex::compress_prepend_size(br#"[{"Name":"boss"}]"#)],
+        ).unwrap();
+        let card = page(&db, 1, "source", 0).unwrap().entries;
+        let changes: Vec<_> = card[0]
+            .loot_changes
+            .iter()
+            .map(|change| (change.source.as_str(), change.build.as_str()))
+            .collect();
+        assert_eq!(
+            changes,
+            vec![
+                ("Dungeon", "200"),
+                ("RewardPackage", "200"),
+                ("RewardPackageItem", "300")
+            ]
+        );
     }
 }

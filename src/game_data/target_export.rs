@@ -43,7 +43,7 @@ mod dungeon_rewards;
 #[path = "catalogue_evidence.rs"]
 pub mod evidence;
 #[path = "target_loot_changes.rs"]
-mod loot_changes;
+pub(super) mod loot_changes;
 #[path = "item_obtaining.rs"]
 mod obtaining;
 #[path = "catalogue_pipeline.rs"]

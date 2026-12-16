@@ -27,7 +27,9 @@ mod item_card;
 #[path = "item_relation_card.rs"]
 mod item_relation_card;
 pub use item_card::{ItemAttackRange, ItemCard, ItemEnchantment, ItemStat, SetBonus};
-pub use item_relation_card::{DungeonReward, ItemRelation, RELATION_PAGE_SIZE, RelationPage};
+pub use item_relation_card::{
+    DungeonReward, ItemRelation, LootChange, RELATION_PAGE_SIZE, RelationPage,
+};
 pub fn item_relations(path: &Path, id: i64, uses: bool, offset: usize) -> Result<RelationPage> {
     let mut db = open(path)?;
     let tx = db.transaction()?;

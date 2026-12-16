@@ -19,6 +19,20 @@ pub(super) fn is_source(name: &str) -> bool {
     SOURCES.iter().any(|(source, _)| *source == name)
 }
 
+pub(in crate::game_data) fn source_key_field(source: &str) -> Option<&'static str> {
+    SOURCES
+        .iter()
+        .find_map(|&(name, field)| (name == source).then_some(field))
+}
+
+pub(in crate::game_data) fn definition_key(row: &Value, field: &str) -> Option<String> {
+    string(&row[field]).map(str::to_owned).or_else(|| {
+        number(row, field)
+            .filter(|id| *id > 0)
+            .map(|id| id.to_string())
+    })
+}
+
 type Definitions<'a> = BTreeMap<(String, String), Vec<&'a Value>>;
 fn definitions(batch: &BTreeMap<String, TableProbe>) -> Result<Definitions<'_>> {
     let mut result = Definitions::new();
@@ -35,13 +49,7 @@ fn definitions(batch: &BTreeMap<String, TableProbe>) -> Result<Definitions<'_>> 
             {
                 continue;
             }
-            let key = string(&row[*field])
-                .map(str::to_owned)
-                .or_else(|| {
-                    number(row, field)
-                        .filter(|id| *id > 0)
-                        .map(|id| id.to_string())
-                })
+            let key = definition_key(row, field)
                 .ok_or_else(|| invalid(format!("missing loot identity {name}.{field}")))?;
             result.entry(((*name).into(), key)).or_default().push(row);
         }

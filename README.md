@@ -341,7 +341,8 @@ d’inventaire et les premières primitives de décodage et de stockage SQLite.
 Aetheris construit le catalogue local à partir des fichiers du jeu. Un nouveau build
 Steam reste analysable avec le même exécutable lorsque ses formats sont pris en
 charge. L’extraction commence sur action du joueur et réutilise le catalogue
-publié de la même distribution pour suivre les changements.
+publié de la même distribution pour suivre les changements. La fiche d’un objet
+affiche les changements des sources de butin dans son onglet **Obtention**.
 
 - [src/capture/](src/capture/) : acquisition native, service Windows et IPC local ;
 - [src/combat_debug/](src/combat_debug/) : import PCAPNG, analyse conservatrice et SQLite en debug ;

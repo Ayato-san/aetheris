@@ -62,6 +62,13 @@ permet de retrouver directement la définition d’une pool affichée. Un change
 d’une pool ne marque pas ses attributions parentes si leurs propres règles
 n’ont pas changé ; les liens permettent de retrouver les contextes concernés.
 
+Dans la fiche d’objet, l’onglet **Obtention** affiche le dernier changement connu
+des définitions de loot rattachées aux lignes actuellement disponibles. Pour un
+donjon, la définition du donjon, l’attribution et la pool peuvent porter des
+changements distincts. Chaque indication reprend les builds et les limites de
+comparaison. Les suppressions de définitions restent consultables dans
+**Nouveautés du catalogue**.
+
 `catalogue_comparisons` ajoute une référence par famille, y compris vide :
 
 - `observed_build_id` : build de la dernière référence fiable ;
