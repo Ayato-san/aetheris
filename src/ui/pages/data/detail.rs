@@ -674,7 +674,36 @@ impl DataPage {
                 table
                     .row(vec![
                         div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
                             .child(relation.name(self.english).to_owned())
+                            .children(relation.loot_changes.iter().map(|change| {
+                                let scope =
+                                    match (relation.dungeon.is_some(), change.source.as_str()) {
+                                        (true, "Dungeon") => "Donjon",
+                                    (true, "RewardOdEnergyCube") => "Récompenses de boss",
+                                        (true, "RewardPackageItem") => "Pool",
+                                        (true, _) => "Attribution",
+                                        _ => "Source de butin",
+                                    };
+                                let builds = match &change.reference {
+                                    Some(reference) => format!("{reference} → {}", change.build),
+                                    None => format!("Build {}", change.build),
+                                };
+                                let interval = change.incomplete.then_some("Intervalle incomplet");
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_xs()
+                                    .text_color(rgb(theme::TEXT_MUTED))
+                                    .child(scope)
+                                    .child(change_badge(Some(&change.kind)))
+                                    .child(builds)
+                                    .when_some(interval, |row, label| row.child(label))
+                            }))
                             .into_any_element(),
                         div()
                             .child(relation.kind_label(self.english).to_owned())
