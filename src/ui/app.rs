@@ -272,6 +272,11 @@ impl AetherisApp {
             self.native = hardware::native_resolution();
             self.reload(cx);
         }
+        #[cfg(all(windows, debug_assertions))]
+        if page == Page::OverlayEditor {
+            self.overlay_editor
+                .update(cx, |editor, cx| editor.refresh_targets(cx));
+        }
         super::components::dismiss_all(cx);
         self.page = page;
         cx.notify();

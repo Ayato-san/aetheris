@@ -10,6 +10,8 @@ use std::{
 };
 #[cfg(windows)]
 mod windows;
+#[cfg(all(windows, debug_assertions))]
+pub use windows::DebugTarget;
 #[cfg(windows)]
 pub use windows::OverlayWindow as WidgetWindow;
 

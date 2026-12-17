@@ -13,6 +13,11 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+#[cfg(debug_assertions)]
+mod debug_target;
+#[cfg(debug_assertions)]
+pub use debug_target::DebugTarget;
+
 type TextSource = Arc<Mutex<Arc<dyn WidgetContent<Frame = TextFrame> + Send + Sync>>>;
 
 #[derive(Clone)]
@@ -148,7 +153,10 @@ impl OverlayWindow {
     }
     fn start_configured(content: Content, config: WidgetConfig) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
-        let status = Arc::new(Mutex::new("En attente du jeu au premier plan".into()));
+        let status = Arc::new(Mutex::new(format!(
+            "En attente du {} au premier plan",
+            Target::current().label()
+        )));
         let cancel = stop.clone();
         let message = status.clone();
         let config = Arc::new(Mutex::new(config));
@@ -158,9 +166,7 @@ impl OverlayWindow {
             _ => None,
         };
         std::thread::spawn(move || {
-            if let Err(error) =
-                run_with_config(cancel, message.clone(), content, window_config, game_bounds)
-            {
+            if let Err(error) = run_with_config(cancel, message.clone(), content, window_config) {
                 *message.lock().unwrap() = format!("Fenêtre d’overlay indisponible : {error}");
             }
         });
@@ -445,9 +451,52 @@ unsafe fn paint_layered(
     }
 }
 
-/// Accept only a visible foreground root whose owning executable is known.
+enum Target {
+    Game,
+    #[cfg(debug_assertions)]
+    Debug(Arc<DebugTarget>),
+}
+
+impl Target {
+    fn current() -> Self {
+        #[cfg(debug_assertions)]
+        if let Some(target) = DebugTarget::selected() {
+            return Self::Debug(target);
+        }
+        Self::Game
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Game => "jeu",
+            #[cfg(debug_assertions)]
+            Self::Debug(_) => "processus sélectionné",
+        }
+    }
+
+    fn accepts(&self, pid: u32) -> Result<bool, String> {
+        match self {
+            Self::Game => match crate::game_process::identify(pid) {
+                crate::game_process::GameStatus::Running => Ok(true),
+                crate::game_process::GameStatus::Stopped => Ok(false),
+                crate::game_process::GameStatus::Unknown => {
+                    Err("Identification du processus du jeu indisponible".into())
+                }
+            },
+            #[cfg(debug_assertions)]
+            Self::Debug(target) => {
+                if !target.is_running() {
+                    return Err("Le processus sélectionné est terminé ou inaccessible".into());
+                }
+                Ok(target.pid == pid)
+            }
+        }
+    }
+}
+
+/// Accept only a visible foreground root owned by the target.
 /// Client bounds exclude window decorations and work on secondary monitors.
-fn game_bounds() -> Result<Option<RECT>, String> {
+fn foreground_bounds(target: &Target) -> Result<Option<RECT>, String> {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null()
@@ -459,23 +508,19 @@ fn game_bounds() -> Result<Option<RECT>, String> {
         }
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
-        match crate::game_process::identify(pid) {
-            crate::game_process::GameStatus::Running => {}
-            crate::game_process::GameStatus::Stopped => return Ok(None),
-            crate::game_process::GameStatus::Unknown => {
-                return Err("Identification du processus du jeu indisponible".into());
-            }
+        if !target.accepts(pid)? {
+            return Ok(None);
         }
         let mut rect: RECT = std::mem::zeroed();
         let mut origin = POINT { x: 0, y: 0 };
         if GetClientRect(hwnd, &mut rect) == 0 || ClientToScreen(hwnd, &mut origin) == 0 {
             return Err(format!(
-                "Coordonnées de la fenêtre du jeu indisponibles : {}",
+                "Coordonnées de la fenêtre indisponibles : {}",
                 std::io::Error::last_os_error()
             ));
         }
         if rect.right < 360 || rect.bottom < 100 {
-            return Err("Fenêtre du jeu trop petite pour l’overlay".into());
+            return Err("Fenêtre trop petite pour l’overlay".into());
         }
         // Recheck ownership of the foreground after querying the process.
         let mut current_pid = 0;
@@ -497,11 +542,10 @@ fn run_with_config(
     status: Arc<Mutex<String>>,
     content: Content,
     config: Arc<Mutex<WidgetConfig>>,
-    mut bounds: impl FnMut() -> Result<Option<RECT>, String>,
 ) -> std::io::Result<()> {
     let mut widget =
         Widget::new(*config.lock().unwrap(), content.clone()).map_err(std::io::Error::other)?;
-    // Start exactly when there is content and a foreground game, rather than
+    // Start exactly when there is content and a foreground target, rather than
     // leaving an empty layered window around since GPUI's startup. The probe
     // and live content use the same native class and creation path.
     let initial_frame = loop {
@@ -512,11 +556,17 @@ fn run_with_config(
             .configure(*config.lock().unwrap())
             .map_err(std::io::Error::other)?;
         if let Some(frame) = widget.show() {
-            match bounds() {
+            let target = Target::current();
+            match foreground_bounds(&target) {
                 Ok(Some(_)) => break frame,
+                Ok(None) if !matches!(target, Target::Game) => {
+                    *status.lock().unwrap() =
+                        format!("En attente du {} au premier plan", target.label());
+                }
                 Ok(None) => {}
                 Err(error) => {
-                    *status.lock().unwrap() = format!("Fenêtre du jeu indisponible : {error}");
+                    *status.lock().unwrap() =
+                        format!("Fenêtre du {} indisponible : {error}", target.label());
                 }
             }
         }
@@ -617,7 +667,9 @@ fn run_with_config(
             };
             let layout = config.layout(frame.height(), frame.offset());
             state.frame.replace(Some(frame));
-            match bounds() {
+            let target = Target::current();
+            let target_name = target.label();
+            match foreground_bounds(&target) {
                 Ok(Some(rect)) => {
                     if SetWindowPos(
                         hwnd,
@@ -683,16 +735,21 @@ fn run_with_config(
                 Ok(None) => {
                     ShowWindow(hwnd, SW_HIDE);
                     let mut message = status.lock().unwrap();
-                    if !message.starts_with("Fenêtre du jeu indisponible") {
+                    if matches!(target, Target::Game)
+                        && !message.starts_with("Fenêtre du jeu indisponible")
+                    {
                         *message = last_display
                             .as_ref()
                             .map(|last| format!("Jeu hors du premier plan · dernier résultat : {last}"))
                             .unwrap_or_else(|| "En attente du jeu au premier plan · aucun affichage en jeu confirmé".into());
+                    } else if !matches!(target, Target::Game) {
+                        *message = format!("En attente du {target_name} au premier plan");
                     }
                 }
                 Err(error) => {
                     ShowWindow(hwnd, SW_HIDE);
-                    *status.lock().unwrap() = format!("Fenêtre du jeu indisponible : {error}");
+                    *status.lock().unwrap() =
+                        format!("Fenêtre du {target_name} indisponible : {error}");
                 }
             }
             std::thread::sleep(Duration::from_millis(50));
