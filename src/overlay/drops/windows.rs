@@ -20,6 +20,8 @@ use windows_sys::Win32::{
 pub(super) struct Window {
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<String>>,
+    #[cfg(debug_assertions)]
+    debug_preview: Arc<AtomicBool>,
 }
 impl Window {
     pub fn start(config: Arc<Mutex<Config>>) -> Self {
@@ -27,12 +29,23 @@ impl Window {
         let status = Arc::new(Mutex::new("En attente du jeu au premier plan".into()));
         let cancel = stop.clone();
         let message = status.clone();
+        let debug_preview = Arc::new(AtomicBool::new(false));
+        let preview = debug_preview.clone();
         std::thread::spawn(move || {
-            if let Err(e) = run(config, cancel, message.clone()) {
+            if let Err(e) = run(config, cancel, message.clone(), preview) {
                 *message.lock().unwrap() = format!("Overlay Drops indisponible : {e}");
             }
         });
-        Self { stop, status }
+        Self {
+            stop,
+            status,
+            #[cfg(debug_assertions)]
+            debug_preview,
+        }
+    }
+    #[cfg(debug_assertions)]
+    pub fn set_debug_preview(&self, enabled: bool) {
+        self.debug_preview.store(enabled, Ordering::Release);
     }
     pub fn status(&self) -> String {
         self.status.lock().unwrap().clone()
@@ -65,6 +78,8 @@ struct State {
     pending: Option<mpsc::Receiver<Result<(), String>>>,
     error: Option<String>,
     scale: f32,
+    preview: bool,
+    preview_hidden: bool,
 }
 impl State {
     fn click(&mut self, x: i32, y: i32) {
@@ -81,6 +96,10 @@ impl State {
                 self.scroll = 0;
             }
             Action::Hide => {
+                if self.preview {
+                    self.preview_hidden = true;
+                    return;
+                }
                 if self.pending.is_some() {
                     return;
                 }
@@ -118,7 +137,15 @@ impl State {
             }
         }
     }
-    fn update(&mut self, enabled: bool) {
+    fn update(&mut self, enabled: bool, preview: bool) {
+        let preview = cfg!(debug_assertions) && preview;
+        if self.preview != preview {
+            self.preview_hidden = false;
+            self.widget.close();
+            self.scroll = 0;
+            self.error = None;
+        }
+        self.preview = preview;
         if let Some(receiver) = &self.pending {
             match receiver.try_recv() {
                 Ok(result) => {
@@ -136,6 +163,12 @@ impl State {
         if !enabled {
             self.widget
                 .update(&Default::default(), twitch_drops::now(), false);
+            return;
+        }
+        if preview {
+            let mut snapshot = super::preview();
+            snapshot.campaigns[0].user.hidden = self.preview_hidden;
+            self.widget.update(&snapshot, 0, true);
             return;
         }
         match service::shared() {
@@ -192,8 +225,9 @@ unsafe fn paint(hwnd: HWND, state: &mut State) {
                 bottom: row,
             },
             label: format!(
-                "Drops · {}   {}",
+                "Drops · {} {}  {}",
                 state.widget.campaigns().len(),
+                if state.preview { "· Fictif" } else { "" },
                 if state.widget.popup_open() {
                     "Fermer"
                 } else {
@@ -384,6 +418,7 @@ fn run(
     config: Arc<Mutex<Config>>,
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<String>>,
+    debug_preview: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     let mut state = Box::new(State {
         widget: Widget::default(),
@@ -392,6 +427,8 @@ fn run(
         pending: None,
         error: None,
         scale: 1.0,
+        preview: false,
+        preview_hidden: false,
     });
     unsafe {
         let instance = GetModuleHandleW(std::ptr::null());
@@ -437,7 +474,7 @@ fn run(
             }
             let config = config.lock().unwrap().clone();
             state.scale = config.scale;
-            state.update(config.enabled);
+            state.update(config.enabled, debug_preview.load(Ordering::Acquire));
             let pressed = GetAsyncKeyState(VK_LBUTTON as i32) < 0;
             if state.widget.popup_open() {
                 let mut cursor: POINT = std::mem::zeroed();
@@ -453,13 +490,11 @@ fn run(
                 }
             }
             left_down = pressed;
-            if let Some(rect) = super::super::windows::current_target_bounds()
-                .unwrap_or_else(|error| {
-                    *status.lock().unwrap() = error;
-                    None
-                })
-                .filter(|_| !state.widget.campaigns().is_empty())
-            {
+            let (bounds, target_error) = match super::super::windows::current_target_bounds() {
+                Ok(bounds) => (bounds, None),
+                Err(error) => (None, Some(error)),
+            };
+            if let Some(rect) = bounds.filter(|_| !state.widget.campaigns().is_empty()) {
                 let width = ((if state.widget.popup_open() {
                     420.0
                 } else {
@@ -491,12 +526,15 @@ fn run(
                     ShowWindow(hwnd, SW_HIDE);
                     *status.lock().unwrap() = "Position de l’overlay indisponible".into();
                 } else {
-                    *status.lock().unwrap() = "Widget Drops disponible en jeu".into();
+                    *status.lock().unwrap() =
+                        "Widget Drops disponible sur la cible au premier plan".into();
                 }
             } else {
                 ShowWindow(hwnd, SW_HIDE);
                 state.widget.close();
-                *status.lock().unwrap() = "En attente du jeu ou d’une campagne admissible".into();
+                *status.lock().unwrap() = target_error.unwrap_or_else(|| {
+                    "En attente de la cible au premier plan ou d’une campagne admissible".into()
+                });
             }
             InvalidateRect(hwnd, std::ptr::null(), 0);
             std::thread::sleep(Duration::from_millis(100));
@@ -504,4 +542,56 @@ fn run(
         DestroyWindow(hwnd);
     }
     Ok(())
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_debug_preview_hides_locally_without_initializing_the_catalog() {
+        let mut state = State {
+            widget: Widget::default(),
+            targets: vec![],
+            scroll: 0,
+            pending: None,
+            error: None,
+            scale: 1.0,
+            preview: false,
+            preview_hidden: false,
+        };
+        state.update(true, true);
+        assert!(state.preview);
+        assert_eq!(state.widget.campaigns().len(), 1);
+        assert!(
+            state
+                .widget
+                .selected()
+                .unwrap()
+                .title
+                .as_ref()
+                .unwrap()
+                .contains("fictif")
+        );
+        state.targets.push(Target {
+            rect: RECT {
+                left: 0,
+                top: 0,
+                right: 10,
+                bottom: 10,
+            },
+            label: String::new(),
+            action: Action::Hide,
+        });
+        state.click(1, 1);
+        state.update(true, true);
+        assert!(state.widget.campaigns().is_empty());
+        assert!(state.pending.is_none());
+        state.update(false, false);
+        assert!(!state.preview_hidden);
+        state.update(true, true);
+        assert_eq!(state.widget.campaigns().len(), 1);
+        state.update(false, true);
+        assert!(state.widget.campaigns().is_empty());
+    }
 }

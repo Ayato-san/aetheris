@@ -10,6 +10,10 @@
 
 ### Modify
 
+- Widget Drops : en debug Windows, choix d’un processus cible et d’une campagne
+  fictive pour tester le widget sans lancer le jeu. Les réglages des autres
+  widgets sont préservés lors des changements de paramètres Drops.
+
 ### Fixes
 
 - Widgets d’overlay : placement au-dessus de la fenêtre cible vérifié sous

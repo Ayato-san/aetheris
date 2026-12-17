@@ -55,6 +55,13 @@ impl Settings {
         }
         crate::companion::durable_write(path, &serde_json::to_vec(self)?)
     }
+    /// Reload sibling-owned fields before saving only the Drops preferences.
+    pub fn save_drops(path: &Path, drops: drops::Config) -> crate::capture::Result<Self> {
+        let mut settings = Self::load(path)?;
+        settings.drops = drops;
+        settings.save(path)?;
+        Ok(settings)
+    }
     pub fn path() -> crate::capture::Result<PathBuf> {
         Ok(crate::companion::data_directory()?.join("overlay.json"))
     }

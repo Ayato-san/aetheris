@@ -77,6 +77,9 @@ active. Le comportement est préparé avec une présentation provisoire ; le des
 les images et la validation en jeu Windows restent à terminer. Voir
 [l’état de l’implémentation](docs/overlay-drops.md).
 
+En debug sous Windows, le choix d’un autre processus cible et d’une campagne
+fictive permet de tester le widget sans lancer le jeu.
+
 ## Overlay de la boussole
 
 L’overlay d’orientation est temporairement retiré de l’interface : le suivi

@@ -41,7 +41,9 @@ calendrier peut utiliser cette même méthode avec `false`, sans activer le widg
 
 Une fenêtre Win32 dédiée, sans activation et sans transparence aux clics,
 intercepte toute sa surface visible. Elle suit uniquement le client AION 2
-reconnu au premier plan. Le bouton affiche le nombre de campagnes ; la popup
+reconnu au premier plan en release. En debug, elle utilise le sélecteur commun
+de processus de `widget-foundation`, y compris la vérification de l’instance
+du processus plutôt que du seul PID. Le bouton affiche le nombre de campagnes ; la popup
 contient la navigation entre campagnes, les noms et paliers, le temps de
 visionnage, les conditions connues et le lien officiel. La molette fait défiler
 les récompenses. Le second clic sur le bouton, Échap, un clic extérieur ou la
@@ -50,9 +52,26 @@ capture, injection ou renvoi synthétique : l’entrée originale reste destiné
 au jeu. La validation effective dépend du comportement Windows et du jeu.
 
 La position relative est bornée à la zone cliente et la taille est configurable
-de 50 à 200 %. Ces contrôles sont provisoires : cette branche ne dispose pas
-encore de la fondation commune des widgets. Les paramètres sont isolés dans
-`Config` pour leur future intégration au système commun.
+de 50 à 200 %. Ces contrôles sont provisoires : le choix de cible est partagé
+avec la fondation commune, mais les paramètres restent isolés dans `Config`
+pour leur future intégration complète. Leur écriture recharge les préférences
+les plus récentes des autres widgets avant de remplacer uniquement le bloc Drops.
+
+## Tester sans le jeu (build debug Windows)
+
+1. Ouvrir Overlay Editor et activer le widget Twitch Drops.
+2. Dans « Processus cible de l’overlay (debug) », choisir un processus avec une
+   fenêtre visible, puis mettre cette fenêtre au premier plan. « Actualiser »
+   renouvelle la liste. « Aion 2 (automatique) » rétablit la cible normale.
+3. En l’absence de campagne admissible, activer « Afficher une campagne fictive
+   dans le widget (debug) ». Le bouton et la campagne portent une mention fictive.
+4. Tester ouverture, fermeture et masquage. Un masquage fictif reste uniquement
+   en mémoire ; désactiver puis réactiver la campagne fictive le réinitialise.
+
+La cible sélectionnée et l’activation des données fictives ne sont pas
+persistées. La simulation ne modifie ni les données source, ni la fraîcheur,
+ni les rappels ou le masquage des campagnes réelles. Elle ne s’affiche pas si
+le widget est retiré. Ces commandes sont absentes des builds release.
 
 ## À terminer après réception du design
 
@@ -60,7 +79,7 @@ encore de la fondation commune des widgets. Les paramètres sont isolés dans
 - Charger et afficher les images des récompenses avec repli en cas d’échec ;
   le présentateur actuel utilise toujours une alternative textuelle.
 - Adapter les textes longs, les grands nombres d’onglets et les paramètres au
-  système commun des widgets lorsqu’il sera intégré à cette branche.
+  système commun des widgets.
 - Relier la fiche et le réaffichage du calendrier après #29 et #72.
 - Tester en jeu Windows : interception complète, clic extérieur transmis,
   Échap sans prise de focus, molette, multi-écrans/DPI, placement et reprise

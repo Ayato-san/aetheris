@@ -11,3 +11,10 @@ design fourni par le joueur, le rendu des images et les essais interactifs
 Windows restent à intégrer ; le présentateur natif actuel est provisoire.
 Le périmètre implémenté et les validations restantes figurent dans
 [la spécification du widget](../overlay-drops.md).
+
+Après intégration de `widget-foundation`, le présentateur Drops utilise la même
+cible debug que les fenêtres communes : un processus sélectionné explicitement
+remplace temporairement AION 2. Une campagne fictive peut être activée uniquement
+en debug pour les essais sans données source ; ses actions restent en mémoire,
+sans modifier les décisions sur les campagnes réelles. Les préférences des
+autres widgets sont conservées lors de l’écriture des paramètres Drops.

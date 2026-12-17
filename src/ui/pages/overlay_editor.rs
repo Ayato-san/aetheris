@@ -23,6 +23,8 @@ pub(crate) struct OverlayEditor {
     targets: Vec<DebugTarget>,
     #[cfg(all(windows, debug_assertions))]
     refresh_error: Option<String>,
+    #[cfg(all(windows, debug_assertions))]
+    debug_preview: bool,
     settings: Settings,
     toggle: Entity<Switch>,
     runtime: Runtime,
@@ -109,18 +111,16 @@ impl OverlayEditor {
             targets: Vec::new(),
             #[cfg(all(windows, debug_assertions))]
             refresh_error: None,
+            #[cfg(all(windows, debug_assertions))]
+            debug_preview: false,
         }
     }
     fn save(&mut self, config: Config, cx: &mut Context<Self>) {
-        let settings = Settings {
-            drops: config.clone(),
-            ..self.settings.clone()
-        };
         match Settings::path()
-            .and_then(|path| settings.save(&path))
-            .and_then(|()| self.runtime.configure(config))
+            .and_then(|path| Settings::save_drops(&path, config.clone()))
+            .and_then(|settings| self.runtime.configure(config).map(|()| settings))
         {
-            Ok(()) => {
+            Ok(settings) => {
                 self.settings = settings;
                 self.error = None;
             }
@@ -321,6 +321,23 @@ impl Render for OverlayEditor {
                         .child("Les widgets s’affichent lorsque la fenêtre du processus choisi est au premier plan."),
                 )
                 .children(self.refresh_error.clone()),
+        );
+        #[cfg(all(windows, debug_assertions))]
+        let content = content.child(
+            Button::new(
+                "drops-debug-preview",
+                if self.debug_preview {
+                    "Désactiver la campagne fictive (debug)"
+                } else {
+                    "Afficher une campagne fictive dans le widget (debug)"
+                },
+            )
+            .element()
+            .on_click(cx.listener(|page, _, _, cx| {
+                page.debug_preview = !page.debug_preview;
+                page.runtime.set_debug_preview(page.debug_preview);
+                cx.notify();
+            })),
         );
         ScrollContainer::new("overlay-editor", content).size_full()
     }

@@ -33,6 +33,19 @@ bureau composé :
 cargo test --locked --lib --no-default-features native_window_is_topmost_hit_testable_and_painted_on_desktop -- --ignored --nocapture
 ```
 
+Le [widget Drops](overlay-drops.md) partage la sélection de cible décrite
+ci-dessous et conserve son rendu interactif dédié. La boussole reste retirée.
+
+## Choisir une cible de test en debug
+
+Les builds debug Windows proposent un sélecteur de processus dans Overlay
+Editor. Les fenêtres des widgets suivent le processus choisi lorsqu’il est
+au premier plan ; aucune présence du jeu n’est alors nécessaire. La cible est
+temporaire, vérifiée par son instance de processus et réinitialisée au lancement.
+Les builds release utilisent exclusivement la détection normale d’AION 2.
+Le widget Drops propose aussi une campagne fictive temporaire pour les tests
+sans donnée réelle ; son masquage ne modifie pas le catalogue partagé.
+
 ## Interface commune des widgets
 
 `overlay::widget` fournit la configuration et le cycle de présentation communs.

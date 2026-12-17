@@ -177,3 +177,40 @@ fn settings_are_backwards_compatible_validate_and_persist_placement() {
     );
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn updating_drops_reloads_preferences_owned_by_sibling_widgets() {
+    let path = std::env::temp_dir().join(format!(
+        "aetheris-drops-sibling-settings-{}.json",
+        std::process::id()
+    ));
+    std::fs::write(
+        &path,
+        r#"{"compass":false,"hidden_cubes":{"enabled":true,"zoom":2}}"#,
+    )
+    .unwrap();
+    let config = Config {
+        enabled: true,
+        ..Default::default()
+    };
+    let settings = crate::overlay::Settings::save_drops(&path, config.clone()).unwrap();
+    assert_eq!(settings.extensions["hidden_cubes"]["zoom"], 2);
+    // Another widget changes after the editor has loaded its initial snapshot.
+    let mut sibling = settings.clone();
+    sibling.compass = true;
+    sibling.extensions.get_mut("hidden_cubes").unwrap()["zoom"] = serde_json::json!(3);
+    sibling.save(&path).unwrap();
+    crate::overlay::Settings::save_drops(
+        &path,
+        Config {
+            enabled: false,
+            ..config
+        },
+    )
+    .unwrap();
+    let saved = crate::overlay::Settings::load(&path).unwrap();
+    assert!(saved.compass);
+    assert!(!saved.drops.enabled);
+    assert_eq!(saved.extensions["hidden_cubes"]["zoom"], 3);
+    std::fs::remove_file(path).unwrap();
+}

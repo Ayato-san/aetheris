@@ -127,6 +127,11 @@ impl Runtime {
         *self.config.lock().unwrap() = config;
         Ok(())
     }
+    /// Ephemeral, explicitly enabled test data; never written to the catalog.
+    #[cfg(all(windows, debug_assertions))]
+    pub fn set_debug_preview(&self, enabled: bool) {
+        self.window.set_debug_preview(enabled);
+    }
     pub fn status(&self) -> String {
         if !self.config.lock().unwrap().enabled {
             return "Widget Drops retiré".into();
