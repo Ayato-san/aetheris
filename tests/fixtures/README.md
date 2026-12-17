@@ -16,3 +16,10 @@ an explicitly ignored end-to-end test that can be run when it is available.
 
 Les fixtures Sunkwi Twitch Drops et leur validation réelle sont documentées
 dans [la documentation de la source](../../docs/twitch-drops.md).
+
+`twitch-drops/time-drops.json`, `subscription-drops.json` et `multi-drops.json`
+sont des extraits des trois réponses fournies dans `base-doc/twitchdrops` le
+17 décembre 2026. Seul le jeu AION 2 est conservé, sans les inventaires
+`liveChannels` ; l’extrait `multi-drops` est enveloppé dans `games` comme la
+réponse API complète. Ces fixtures vérifient que `timeBasedDrops` peut contenir
+des paliers avec `requiredSubs > 0`, à exclure des récompenses de visionnage.

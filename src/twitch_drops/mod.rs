@@ -81,6 +81,17 @@ pub struct Campaign {
     pub user: UserState,
 }
 impl Campaign {
+    /// Keep unknown requirements explicit; only a known subscription excludes a tier.
+    /// False means every previously listed reward required a subscription.
+    pub(super) fn retain_watch_rewards(&mut self) -> bool {
+        let Some(rewards) = &mut self.rewards else {
+            return true;
+        };
+        let had_rewards = !rewards.is_empty();
+        rewards.retain(|reward| !reward.required_subs.is_some_and(|count| count > 0));
+        !had_rewards || !rewards.is_empty()
+    }
+
     pub fn active(&self, snapshot: &Snapshot, now: i64) -> bool {
         snapshot.fresh(now)
             && self.present

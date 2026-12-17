@@ -1,0 +1,76 @@
+{
+  "games": [
+    {
+      "endAt": "2026-12-19T07:58:59.999Z",
+      "gameBoxArtURL": "https://static-cdn.jtvnw.net/ttv-boxart/771448419_IGDB-120x160.jpg",
+      "gameDisplayName": "AION 2",
+      "gameId": "771448419",
+      "rewards": [
+        {
+          "accountLinkURL": "https://www.twitch.tv/",
+          "allow": {
+            "isEnabled": false
+          },
+          "description": "This badge was earned by subscribing or gifting a sub to a streamer in the Aion 2 category during the Season 2 launch!",
+          "detailsURL": "https://help.twitch.tv/s/article/twitch-chat-badges-guide ",
+          "endAt": "2026-12-19T07:58:59.999Z",
+          "eventBasedDrops": [],
+          "firstSeenAt": "2026-12-03T08:03:02.211Z",
+          "game": {
+            "displayName": "AION 2",
+            "id": "771448419",
+            "slug": "aion-2"
+          },
+          "id": "691adb5d-30e9-4a7d-9698-db8dbc247a64",
+          "imageURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/CAMPAIGN/114549f0-c39c-4c98-b5aa-f3d94fc08e50.png",
+          "name": "Aion 2 Badge",
+          "owner": {
+            "id": "d32de13d-937e-4196-8198-1a7f875f295a",
+            "name": "Twitch Gaming"
+          },
+          "startAt": "2026-12-04T08:00:00Z",
+          "status": "ACTIVE",
+          "timeBasedDrops": [
+            {
+              "benefitEdges": [
+                {
+                  "benefit": {
+                    "createdAt": "2026-12-03T02:31:53.802Z",
+                    "distributionType": "BADGE",
+                    "entitlementLimit": 1,
+                    "game": {
+                      "id": "771448419",
+                      "name": "AION 2"
+                    },
+                    "id": "b3cfa91c-eec1-11f1-9887-0a58a9feac02",
+                    "imageAssetURL": "https://static-cdn.jtvnw.net/twitch-quests-assets/REWARD/30bb5e71-cb26-4b8b-8dc6-ab0b5a9c46cc.png",
+                    "isIosAvailable": false,
+                    "name": "Aion2",
+                    "ownerOrganization": {
+                      "id": "d32de13d-937e-4196-8198-1a7f875f295a",
+                      "name": "Twitch Gaming"
+                    }
+                  },
+                  "entitlementLimit": 1
+                }
+              ],
+              "endAt": "2026-12-19T07:58:59.999Z",
+              "id": "6b77970a-eec1-11f1-af8b-0a58a9feac02",
+              "name": "Aion 2 Badge",
+              "preconditionDrops": null,
+              "repeat": null,
+              "requiredMinutesWatched": 0,
+              "requiredSubs": 1,
+              "startAt": "2026-12-04T08:00:00Z"
+            }
+          ],
+          "webUrl": "https://dropsalerts.com/drops/aion-2#campaign-691adb5d-30e9-4a7d-9698-db8dbc247a64",
+          "changedAt": "2026-12-03T08:03:02.211Z",
+          "version": 1,
+          "liveChannelsReadAt": "2026-12-14T08:48:28.757Z"
+        }
+      ],
+      "startAt": "2026-12-04T08:00:00.000Z"
+    }
+  ]
+}

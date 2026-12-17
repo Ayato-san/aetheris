@@ -40,6 +40,174 @@ fn ingest(c: &mut Catalog, value: Value, now: i64) {
     .unwrap();
 }
 
+fn drop_example(name: &str) -> Value {
+    let json = match name {
+        "time" => include_str!("../../tests/fixtures/twitch-drops/time-drops.json"),
+        "subscription" => include_str!("../../tests/fixtures/twitch-drops/subscription-drops.json"),
+        "multi" => include_str!("../../tests/fixtures/twitch-drops/multi-drops.json"),
+        _ => panic!("unknown fixture"),
+    };
+    serde_json::from_str(json).unwrap()
+}
+
+#[test]
+fn supplied_examples_keep_watch_campaigns_and_skip_subscription_campaigns() {
+    for (name, counts) in [
+        ("time", vec![10]),
+        ("subscription", vec![]),
+        ("multi", vec![7]),
+    ] {
+        let scan = source::parse(
+            &serde_json::to_vec(&drop_example(name)).unwrap(),
+            observed(),
+        )
+        .unwrap();
+        assert_eq!(
+            scan.campaigns
+                .iter()
+                .map(|c| c.rewards.as_ref().unwrap().len())
+                .collect::<Vec<_>>(),
+            counts,
+            "{name}"
+        );
+        assert!(
+            scan.campaigns
+                .iter()
+                .flat_map(|c| c.rewards.as_ref().unwrap())
+                .all(|r| r.required_subs == Some(0))
+        );
+        if name == "multi" {
+            assert_eq!(scan.campaigns[0].id, "97155f3c-a4c6-4053-9921-8cd6afcf8215");
+            // Subscription filtering does not promote an upcoming campaign to active.
+            assert_eq!(scan.campaigns[0].status.as_deref(), Some("UPCOMING"));
+        }
+    }
+}
+
+#[test]
+fn mixed_campaign_filters_subscription_tiers_even_when_they_also_require_watch_time() {
+    let mut value = drop_example("time");
+    let tiers = value["games"][0]["rewards"][0]["timeBasedDrops"]
+        .as_array_mut()
+        .unwrap();
+    tiers[0]["requiredSubs"] = json!(1);
+    tiers[1]["requiredSubs"] = json!(2);
+    let scan = source::parse(&serde_json::to_vec(&value).unwrap(), observed()).unwrap();
+    let campaign = &scan.campaigns[0];
+    assert_eq!(campaign.id, "fab904fd-96c0-4b4c-8775-d2cb829f4563");
+    let rewards = campaign.rewards.as_ref().unwrap();
+    assert_eq!(rewards.len(), 8);
+    assert_eq!(rewards[0].name.as_deref(), Some("Mysterious Pet Chest x3"));
+    assert_eq!(campaign.raw["timeBasedDrops"][0]["requiredSubs"], 1);
+}
+
+#[test]
+fn unknown_subscription_requirements_are_preserved_without_assuming_zero() {
+    for unknown in [Value::Null, json!("unknown"), json!(-1)] {
+        let mut value = drop_example("subscription");
+        value["games"][0]["rewards"][0]["timeBasedDrops"][0]["requiredSubs"] = unknown;
+        let scan = source::parse(&serde_json::to_vec(&value).unwrap(), observed()).unwrap();
+        assert_eq!(scan.campaigns.len(), 1);
+        assert_eq!(
+            scan.campaigns[0].rewards.as_ref().unwrap()[0].required_subs,
+            None
+        );
+    }
+    let mut value = drop_example("subscription");
+    value["games"][0]["rewards"][0]["timeBasedDrops"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("requiredSubs");
+    let scan = source::parse(&serde_json::to_vec(&value).unwrap(), observed()).unwrap();
+    assert_eq!(
+        scan.campaigns[0].rewards.as_ref().unwrap()[0].required_subs,
+        None
+    );
+}
+
+#[test]
+fn subscription_only_response_is_a_valid_empty_catalog() {
+    let mut c = catalog();
+    let mut value = drop_example("subscription");
+    value["refreshedAt"] = fixture()["refreshedAt"].clone();
+    ingest(&mut c, value, observed());
+    assert_eq!(c.snapshot().state(observed()), DataState::Empty);
+    assert!(c.snapshot().campaigns.is_empty());
+    assert!(c.snapshot().last_error.is_none());
+}
+
+#[test]
+fn old_cache_is_filtered_offline_without_changing_freshness_or_user_state() {
+    let directory = Directory::new();
+    let path = directory.0.join("legacy-drops.sqlite3");
+    drop(Catalog::open_at(&path, observed()).unwrap());
+    let mut campaigns = source::parse(
+        &serde_json::to_vec(&drop_example("time")).unwrap(),
+        observed(),
+    )
+    .unwrap()
+    .campaigns;
+    let mut subscription = campaigns[0].clone();
+    subscription.id = "subscription".into();
+    for reward in subscription.rewards.as_mut().unwrap() {
+        reward.required_subs = Some(1);
+    }
+    campaigns[0].rewards.as_mut().unwrap()[0].required_subs = Some(1);
+    let user = UserState {
+        hidden: true,
+        delivered_reminders: ["start".into()].into(),
+        ..UserState::default()
+    };
+    subscription.user = user.clone();
+    campaigns.push(subscription);
+    let legacy = Snapshot {
+        campaigns,
+        refreshed_at: Some(observed()),
+        downloaded_at: Some(observed()),
+        etag: Some("tag".into()),
+        next_attempt_at: observed() + 3_600_000,
+        ..Snapshot::default()
+    };
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute(
+            "INSERT INTO drops_snapshot VALUES(1,?1)",
+            [serde_json::to_string(&legacy).unwrap()],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO drops_user_state VALUES(?1,?2)",
+            ["subscription", &serde_json::to_string(&user).unwrap()],
+        )
+        .unwrap();
+    drop(connection);
+    let c = Catalog::open_at(&path, observed()).unwrap();
+    assert_eq!(c.snapshot().campaigns.len(), 1);
+    assert_eq!(c.snapshot().campaigns[0].rewards.as_ref().unwrap().len(), 9);
+    assert_eq!(c.snapshot().refreshed_at, legacy.refreshed_at);
+    assert_eq!(c.snapshot().downloaded_at, legacy.downloaded_at);
+    assert_eq!(c.snapshot().etag, legacy.etag);
+    assert_eq!(c.snapshot().next_attempt_at, legacy.next_attempt_at);
+    drop(c);
+    let mut c = Catalog::open_at(&path, observed()).unwrap();
+    assert_eq!(c.snapshot().campaigns.len(), 1);
+    assert_eq!(c.snapshot().campaigns[0].rewards.as_ref().unwrap().len(), 9);
+    // The same identity can later acquire watch rewards without losing decisions.
+    let mut value = drop_example("time");
+    value["games"][0]["rewards"][0]["id"] = json!("subscription");
+    value["refreshedAt"] = fixture()["refreshedAt"].clone();
+    ingest(&mut c, value, observed());
+    let restored = c
+        .snapshot()
+        .campaigns
+        .iter()
+        .find(|c| c.id == "subscription")
+        .unwrap();
+    assert!(restored.user.hidden);
+    assert!(restored.user.delivered_reminders.contains("start"));
+}
+
 #[test]
 fn real_fixture_filters_game_and_preserves_benefit_names_and_unknown_conditions() {
     let scan = source::parse(&serde_json::to_vec(&fixture()).unwrap(), observed()).unwrap();

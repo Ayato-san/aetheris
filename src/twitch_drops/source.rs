@@ -81,7 +81,7 @@ pub(super) fn parse(body: &[u8], observed: i64) -> Result<Scan> {
             };
             let mut metadata = game.clone();
             metadata.as_object_mut().unwrap().remove("rewards");
-            campaigns.push(Campaign {
+            let mut campaign = Campaign {
                 id,
                 title: optional_text(raw, "name"),
                 start_at: start,
@@ -96,7 +96,10 @@ pub(super) fn parse(body: &[u8], observed: i64) -> Result<Scan> {
                 last_source_scan_at: timestamp(&body["refreshedAt"]).filter(|t| *t <= observed),
                 present: true,
                 user: UserState::default(),
-            });
+            };
+            if campaign.retain_watch_rewards() {
+                campaigns.push(campaign);
+            }
         }
     }
     Ok(Scan {

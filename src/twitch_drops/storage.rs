@@ -36,6 +36,20 @@ impl Catalog {
             connection,
             snapshot,
         };
+        // Old snapshots may contain subscription rewards. Apply the same domain
+        // filter before exposing them, even offline or after a 304. Preserve the
+        // source scan date, ETag and separate user-state records.
+        let mut next = catalog.snapshot.clone();
+        let mut changed = false;
+        next.campaigns.retain_mut(|campaign| {
+            let before = campaign.rewards.as_ref().map(Vec::len);
+            let keep = campaign.retain_watch_rewards();
+            changed |= !keep || before != campaign.rewards.as_ref().map(Vec::len);
+            keep
+        });
+        if changed {
+            catalog.save(next)?;
+        }
         catalog.prune(current)?;
         Ok(catalog)
     }

@@ -105,7 +105,7 @@ _Avoid_: Catalogue fourni
 ## Campagnes Twitch Drops
 
 **Catalogue de campagnes Twitch Drops**:
-Ensemble des campagnes connues d’Aetheris ; il couvre initialement les campagnes accessibles en Europe et peut être incomplet ou en retard sur les campagnes réelles.
+Ensemble des campagnes de récompenses de visionnage connues d’Aetheris, à l’exclusion des récompenses exigeant un abonnement ; il couvre initialement les campagnes accessibles en Europe et peut être incomplet ou en retard sur les campagnes réelles.
 _Avoid_: Liste exhaustive des campagnes Twitch
 
 **Campagne Twitch Drops masquée**:

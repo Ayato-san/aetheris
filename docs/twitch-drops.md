@@ -41,6 +41,17 @@ conditions de chaîne, préconditions et champs inconnus, y compris les drops
 absente reste `None`, distincte d’une liste vide. Aucun champ de progression
 du compte n’est ajouté.
 
+Conformément à l’amendement de l’[ADR 0015](adr/0015-campagnes-twitch-drops.md),
+les paliers dont `requiredSubs > 0` sont exclus des récompenses du catalogue,
+y compris lorsqu’ils demandent aussi des minutes de visionnage. Ils peuvent
+figurer dans `timeBasedDrops` : le nom de ce tableau ne suffit pas à filtrer.
+Une campagne dont tous les paliers sont ainsi exclus est écartée. Une campagne
+mixte conserve uniquement ses autres paliers. Un nombre d’abonnements absent
+ou inconnu reste inconnu et ne provoque pas d’exclusion à lui seul ; une liste
+de récompenses absente ou vide conserve son sens initial. Le filtre est aussi
+appliqué à l’ouverture des anciennes bases, sans modifier la fraîcheur ni les
+états utilisateur. Les métadonnées brutes restent disponibles pour la traçabilité.
+
 La source ne documente pas de région. Les campagnes restent en région non
 confirmée ; ni le nom du jeu, ni les URL, ni une trame réseau ne la déterminent.
 Une décision explicite de région dans `UserState` doit comporter une
