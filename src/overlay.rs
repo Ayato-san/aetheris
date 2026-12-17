@@ -23,6 +23,7 @@ pub mod notifications;
 pub mod widget;
 
 mod compass;
+pub mod drops;
 pub use compass::{CompassTick, ORIENTATION_UNAVAILABLE, Orientation, STALE_AFTER};
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -32,16 +33,23 @@ pub struct Settings {
     /// Keep preferences owned by widgets developed on other branches.
     #[serde(flatten)]
     pub extensions: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub drops: drops::Config,
 }
 impl Settings {
     pub fn load(path: &Path) -> crate::capture::Result<Self> {
         match std::fs::read(path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Ok(bytes) => {
+                let settings: Self = serde_json::from_slice(&bytes)?;
+                settings.drops.validate()?;
+                Ok(settings)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.into()),
         }
     }
     pub fn save(&self, path: &Path) -> crate::capture::Result<()> {
+        self.drops.validate()?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }

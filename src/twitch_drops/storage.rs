@@ -83,6 +83,21 @@ impl Catalog {
         self.snapshot = next;
         Ok(())
     }
+    /// Change hiding against the latest durable state, preserving reminders and region.
+    pub fn set_hidden(&mut self, id: &str, hidden: bool) -> Result<()> {
+        let json: Option<String> = self
+            .connection
+            .query_row("SELECT json FROM drops_user_state WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let mut user: UserState = json
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?
+            .unwrap_or_default();
+        user.hidden = hidden;
+        self.set_user_state(id, user)
+    }
     pub fn prune(&mut self, now: i64) -> Result<()> {
         let mut next = self.snapshot.clone();
         next.campaigns

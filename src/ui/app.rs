@@ -43,8 +43,8 @@ use super::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
     Home,
-    CombatHistory,
     OverlayEditor,
+    CombatHistory,
     EngineIni,
     #[cfg(debug_assertions)]
     CombatDebug,

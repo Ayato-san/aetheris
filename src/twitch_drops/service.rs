@@ -10,10 +10,17 @@ use std::{
 
 const BODY_LIMIT: u64 = 8 * 1024 * 1024;
 type UpdateResult = std::result::Result<(), String>;
-struct Update {
-    id: String,
-    user: UserState,
-    reply: mpsc::Sender<UpdateResult>,
+enum Update {
+    User {
+        id: String,
+        user: UserState,
+        reply: mpsc::Sender<UpdateResult>,
+    },
+    Hidden {
+        id: String,
+        hidden: bool,
+        reply: mpsc::Sender<UpdateResult>,
+    },
 }
 pub struct Service {
     shared: Arc<RwLock<Snapshot>>,
@@ -31,7 +38,14 @@ impl Service {
     ) -> Result<mpsc::Receiver<UpdateResult>> {
         let (reply, receiver) = mpsc::channel();
         self.updates
-            .send(Update { id, user, reply })
+            .send(Update::User { id, user, reply })
+            .map_err(|e| error(e.to_string()))?;
+        Ok(receiver)
+    }
+    pub fn set_hidden(&self, id: String, hidden: bool) -> Result<mpsc::Receiver<UpdateResult>> {
+        let (reply, receiver) = mpsc::channel();
+        self.updates
+            .send(Update::Hidden { id, hidden, reply })
             .map_err(|e| error(e.to_string()))?;
         Ok(receiver)
     }
@@ -68,11 +82,16 @@ impl Service {
                     }
                     match receiver.recv_timeout(Duration::from_secs(30)) {
                         Ok(update) => {
-                            let result = catalog
-                                .set_user_state(&update.id, update.user)
-                                .map_err(|e| e.to_string());
+                            let (reply, result) = match update {
+                                Update::User { id, user, reply } => {
+                                    (reply, catalog.set_user_state(&id, user))
+                                }
+                                Update::Hidden { id, hidden, reply } => {
+                                    (reply, catalog.set_hidden(&id, hidden))
+                                }
+                            };
                             *worker_shared.write().unwrap() = catalog.snapshot().clone();
-                            let _ = update.reply.send(result);
+                            let _ = reply.send(result.map_err(|e| e.to_string()));
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Err(mpsc::RecvTimeoutError::Timeout) => {}

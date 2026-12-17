@@ -69,6 +69,14 @@ d’Aetheris. La résolution conseillée suit l’écran du jeu sous Windows, av
 repli sur l’écran principal ; elle n’est écrite que sur action explicite.
 
 
+## Widget Twitch Drops (en développement)
+
+L’Overlay Editor permet d’ajouter volontairement le widget Twitch Drops et de
+régler sa position et sa taille. Son aperçu fictif est utilisable sans campagne
+active. Le comportement est préparé avec une présentation provisoire ; le design,
+les images et la validation en jeu Windows restent à terminer. Voir
+[l’état de l’implémentation](docs/overlay-drops.md).
+
 ## Overlay de la boussole
 
 L’overlay d’orientation est temporairement retiré de l’interface : le suivi

@@ -1,0 +1,507 @@
+//! Provisional native presenter. Window ownership, input and domain state stay
+//! independent of the final widget design.
+use super::{Config, Widget};
+use crate::twitch_drops::{self, service};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{Input::KeyboardAndMouse::*, Shell::ShellExecuteW, WindowsAndMessaging::*},
+};
+
+pub(super) struct Window {
+    stop: Arc<AtomicBool>,
+    status: Arc<Mutex<String>>,
+}
+impl Window {
+    pub fn start(config: Arc<Mutex<Config>>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let status = Arc::new(Mutex::new("En attente du jeu au premier plan".into()));
+        let cancel = stop.clone();
+        let message = status.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = run(config, cancel, message.clone()) {
+                *message.lock().unwrap() = format!("Overlay Drops indisponible : {e}");
+            }
+        });
+        Self { stop, status }
+    }
+    pub fn status(&self) -> String {
+        self.status.lock().unwrap().clone()
+    }
+}
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
+enum Action {
+    Toggle,
+    Select(String),
+    Hide,
+    Link(String),
+}
+struct Target {
+    rect: RECT,
+    label: String,
+    action: Action,
+}
+struct State {
+    widget: Widget,
+    targets: Vec<Target>,
+    scroll: usize,
+    pending: Option<mpsc::Receiver<Result<(), String>>>,
+    error: Option<String>,
+    scale: f32,
+}
+impl State {
+    fn click(&mut self, x: i32, y: i32) {
+        let Some(target) = self.targets.iter().find(|t| inside(&t.rect, x, y)) else {
+            return;
+        };
+        match &target.action {
+            Action::Toggle => {
+                self.widget.toggle();
+                self.scroll = 0;
+            }
+            Action::Select(id) => {
+                self.widget.select(id);
+                self.scroll = 0;
+            }
+            Action::Hide => {
+                if self.pending.is_some() {
+                    return;
+                }
+                if let Some(campaign) = self.widget.selected() {
+                    match service::shared().and_then(|s| s.set_hidden(campaign.id.clone(), true)) {
+                        Ok(receiver) => {
+                            self.pending = Some(receiver);
+                            self.error = None;
+                        }
+                        Err(e) => {
+                            self.error = Some(e.to_string());
+                        }
+                    }
+                }
+            }
+            Action::Link(url) => {
+                // Only an explicit click opens the known source link.
+                if reqwest::Url::parse(url)
+                    .is_ok_and(|url| url.scheme() == "https" && url.host_str().is_some())
+                {
+                    unsafe {
+                        let result = ShellExecuteW(
+                            std::ptr::null_mut(),
+                            wide("open").as_ptr(),
+                            wide(url).as_ptr(),
+                            std::ptr::null(),
+                            std::ptr::null(),
+                            SW_SHOWNORMAL,
+                        );
+                        if result as isize <= 32 {
+                            self.error = Some("Ouverture du lien impossible".into());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fn update(&mut self, enabled: bool) {
+        if let Some(receiver) = &self.pending {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    self.error = result.err();
+                    self.pending = None;
+                    self.scroll = 0;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.error = Some("Masquage non sauvegardé".into());
+                    self.pending = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if !enabled {
+            self.widget
+                .update(&Default::default(), twitch_drops::now(), false);
+            return;
+        }
+        match service::shared() {
+            Ok(service) => self
+                .widget
+                .update(&service.snapshot(), twitch_drops::now(), enabled),
+            Err(e) => {
+                self.widget
+                    .update(&Default::default(), twitch_drops::now(), enabled);
+                self.error = Some(e.to_string());
+            }
+        }
+    }
+}
+fn inside(rect: &RECT, x: i32, y: i32) -> bool {
+    rect.left <= x && x < rect.right && rect.top <= y && y < rect.bottom
+}
+unsafe fn text(dc: HDC, rect: RECT, label: &str) {
+    unsafe {
+        let mut rect = rect;
+        let label = wide(label);
+        DrawTextW(
+            dc,
+            label.as_ptr(),
+            (label.len() - 1) as i32,
+            &mut rect,
+            DT_SINGLELINE | DT_END_ELLIPSIS | DT_VCENTER | DT_NOPREFIX,
+        );
+    }
+}
+unsafe fn paint(hwnd: HWND, state: &mut State) {
+    unsafe {
+        let mut paint: PAINTSTRUCT = std::mem::zeroed();
+        let dc = BeginPaint(hwnd, &mut paint);
+        let mut bounds: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut bounds);
+        let brush = CreateSolidBrush(0x00241d18);
+        FillRect(dc, &bounds, brush);
+        DeleteObject(brush);
+        let font = GetStockObject(DEFAULT_GUI_FONT);
+        let old = SelectObject(dc, font);
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, 0x00f5f5f5);
+        let s = state.scale;
+        let unit = |v: i32| (v as f32 * s).round() as i32;
+        let row = unit(30);
+        let pad = unit(8);
+        state.targets.clear();
+        state.targets.push(Target {
+            rect: RECT {
+                left: pad,
+                top: 0,
+                right: bounds.right - pad,
+                bottom: row,
+            },
+            label: format!(
+                "Drops · {}   {}",
+                state.widget.campaigns().len(),
+                if state.widget.popup_open() {
+                    "Fermer"
+                } else {
+                    "Ouvrir"
+                }
+            ),
+            action: Action::Toggle,
+        });
+        if state.widget.popup_open() {
+            let mut y = row + pad;
+            for campaign in state.widget.campaigns() {
+                state.targets.push(Target {
+                    rect: RECT {
+                        left: pad,
+                        top: y,
+                        right: bounds.right - pad,
+                        bottom: y + row,
+                    },
+                    label: format!(
+                        "{} {}",
+                        if state.widget.selected().is_some_and(|c| c.id == campaign.id) {
+                            "●"
+                        } else {
+                            "○"
+                        },
+                        campaign.title.as_deref().unwrap_or("Campagne sans titre")
+                    ),
+                    action: Action::Select(campaign.id.clone()),
+                });
+                y += row;
+            }
+            state.targets.push(Target {
+                rect: RECT {
+                    left: pad,
+                    top: y,
+                    right: bounds.right - pad,
+                    bottom: y + row,
+                },
+                label: if state.pending.is_some() {
+                    "Masquage en cours…".into()
+                } else {
+                    "Masquer cette campagne".into()
+                },
+                action: Action::Hide,
+            });
+            y += row;
+            if let Some(c) = state.widget.selected() {
+                if let Some(url) = c.raw["detailsURL"].as_str().filter(|url| !url.is_empty()) {
+                    state.targets.push(Target {
+                        rect: RECT {
+                            left: pad,
+                            top: y,
+                            right: bounds.right - pad,
+                            bottom: y + row,
+                        },
+                        label: "Ouvrir le lien officiel".into(),
+                        action: Action::Link(url.into()),
+                    });
+                    y += row;
+                }
+                let mut lines = vec![c.user.region.label().into()];
+                if let Some(description) = c.raw["description"].as_str() {
+                    lines.push(description.into());
+                }
+                if let Some(allow) = c.raw.get("allow") {
+                    let channels = allow["channels"].as_array().map(|channels| {
+                        channels
+                            .iter()
+                            .filter_map(|c| {
+                                c["displayName"].as_str().or_else(|| c["name"].as_str())
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    });
+                    lines.push(match allow["isEnabled"].as_bool() {
+                        Some(false) => "Chaînes : streams AION 2 éligibles aux Drops".into(),
+                        Some(true) if channels.as_ref().is_some_and(|c| !c.is_empty()) => {
+                            format!("Chaînes : {}", channels.unwrap())
+                        }
+                        _ => "Chaînes éligibles : non renseignées".into(),
+                    });
+                }
+                match &c.rewards {
+                    Some(rewards) if !rewards.is_empty() => {
+                        for r in rewards {
+                            lines.push(
+                                r.name
+                                    .clone()
+                                    .unwrap_or_else(|| "Récompense inconnue".into()),
+                            );
+                            if r.tier_name != r.name {
+                                lines.push(format!(
+                                    "Palier : {}",
+                                    r.tier_name.as_deref().unwrap_or("inconnu")
+                                ));
+                            }
+                            lines.push(format!(
+                                "Visionnage : {} · Abonnements : {}",
+                                r.required_minutes
+                                    .map(|v| format!("{v} min"))
+                                    .unwrap_or_else(|| "inconnu".into()),
+                                r.required_subs
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "inconnu".into())
+                            ));
+                            lines.push("Image indisponible".into());
+                            if r.raw_tier
+                                .get("preconditionDrops")
+                                .is_some_and(|v| !v.is_null())
+                            {
+                                lines.push(
+                                    "Conditions supplémentaires : vérifier le lien officiel".into(),
+                                );
+                            }
+                            if let Some(repeat) = r.raw_tier.get("repeat").filter(|v| !v.is_null())
+                            {
+                                match (repeat["times"].as_u64(), repeat["everyHours"].as_u64()) {
+                                    (Some(times), Some(hours)) => lines.push(format!(
+                                        "À répéter {times} fois, à {hours} h d’intervalle"
+                                    )),
+                                    _ => {
+                                        lines.push("Répétition : vérifier le lien officiel".into())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => lines.push("Récompenses non renseignées".into()),
+                }
+                if let Some(error) = &state.error {
+                    lines.insert(0, format!("Erreur : {error}"));
+                }
+                let visible_rows = ((bounds.bottom - y) / row).max(1) as usize;
+                state.scroll = state.scroll.min(lines.len().saturating_sub(visible_rows));
+                for line in lines.iter().skip(state.scroll) {
+                    if y + row > bounds.bottom {
+                        break;
+                    }
+                    text(
+                        dc,
+                        RECT {
+                            left: pad,
+                            top: y,
+                            right: bounds.right - pad,
+                            bottom: y + row,
+                        },
+                        line,
+                    );
+                    y += row;
+                }
+            }
+        }
+        for target in &state.targets {
+            text(dc, target.rect, &target.label);
+        }
+        SelectObject(dc, old);
+        EndPaint(hwnd, &paint);
+    }
+}
+unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
+        match message {
+            WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+            WM_NCHITTEST => HTCLIENT as LRESULT,
+            WM_ERASEBKGND => 1,
+            WM_LBUTTONUP if !state.is_null() => {
+                (*state).click(l as i16 as i32, (l >> 16) as i16 as i32);
+                0
+            }
+            WM_MOUSEWHEEL if !state.is_null() => {
+                if (w >> 16) as i16 > 0 {
+                    (*state).scroll = (*state).scroll.saturating_sub(3);
+                } else {
+                    (*state).scroll = (*state).scroll.saturating_add(3);
+                }
+                0
+            }
+            WM_PAINT if !state.is_null() => {
+                paint(hwnd, &mut *state);
+                0
+            }
+            _ => DefWindowProcW(hwnd, message, w, l),
+        }
+    }
+}
+fn run(
+    config: Arc<Mutex<Config>>,
+    stop: Arc<AtomicBool>,
+    status: Arc<Mutex<String>>,
+) -> std::io::Result<()> {
+    let mut state = Box::new(State {
+        widget: Widget::default(),
+        targets: vec![],
+        scroll: 0,
+        pending: None,
+        error: None,
+        scale: 1.0,
+    });
+    unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let name = wide("AetherisDropsOverlay");
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: instance,
+            lpszClassName: name.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        if RegisterClassW(&class) == 0 && GetLastError() != 1410 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            name.as_ptr(),
+            wide("Aetheris · Drops").as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            160,
+            40,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        );
+        if hwnd.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state as *mut State) as isize);
+        if SetLayeredWindowAttributes(hwnd, 0, 245, LWA_ALPHA) == 0 {
+            let error = std::io::Error::last_os_error();
+            DestroyWindow(hwnd);
+            return Err(error);
+        }
+        let mut left_down = false;
+        while !stop.load(Ordering::Acquire) {
+            let mut message: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            let config = config.lock().unwrap().clone();
+            state.scale = config.scale;
+            state.update(config.enabled);
+            let pressed = GetAsyncKeyState(VK_LBUTTON as i32) < 0;
+            if state.widget.popup_open() {
+                let mut cursor: POINT = std::mem::zeroed();
+                let mut rect: RECT = std::mem::zeroed();
+                GetCursorPos(&mut cursor);
+                GetWindowRect(hwnd, &mut rect);
+                // Observe outside clicks without capture or reinjection: the game
+                // still receives the original input on its own surface.
+                if GetAsyncKeyState(VK_ESCAPE as i32) < 0
+                    || (pressed && !left_down && !inside(&rect, cursor.x, cursor.y))
+                {
+                    state.widget.close();
+                }
+            }
+            left_down = pressed;
+            if let Some(rect) = super::super::windows::current_target_bounds()
+                .unwrap_or_else(|error| {
+                    *status.lock().unwrap() = error;
+                    None
+                })
+                .filter(|_| !state.widget.campaigns().is_empty())
+            {
+                let width = ((if state.widget.popup_open() {
+                    420.0
+                } else {
+                    160.0
+                }) * config.scale)
+                    .round() as i32;
+                let height = ((if state.widget.popup_open() {
+                    540.0
+                } else {
+                    36.0
+                }) * config.scale)
+                    .round() as i32;
+                let width = width.min(rect.right - rect.left);
+                let height = height.min(rect.bottom - rect.top);
+                let x =
+                    rect.left + ((rect.right - rect.left - width) as f32 * config.x).round() as i32;
+                let y =
+                    rect.top + ((rect.bottom - rect.top - height) as f32 * config.y).round() as i32;
+                if SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    width,
+                    height,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                ) == 0
+                {
+                    ShowWindow(hwnd, SW_HIDE);
+                    *status.lock().unwrap() = "Position de l’overlay indisponible".into();
+                } else {
+                    *status.lock().unwrap() = "Widget Drops disponible en jeu".into();
+                }
+            } else {
+                ShowWindow(hwnd, SW_HIDE);
+                state.widget.close();
+                *status.lock().unwrap() = "En attente du jeu ou d’une campagne admissible".into();
+            }
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        DestroyWindow(hwnd);
+    }
+    Ok(())
+}

@@ -1,8 +1,9 @@
 # Source locale des Twitch Drops
 
 Le module `twitch_drops` implémente la source commune de l’issue #71, première
-étape de #32. Il est indépendant de GPUI et ne crée encore ni calendrier, ni
-widget, ni rappel. Le processus principal initialise `service::shared()` après
+étape de #32. Il est indépendant de GPUI et ne crée ni calendrier ni rappel.
+Le [widget Drops](overlay-drops.md) consomme son état partagé.
+Le processus principal initialise `service::shared()` après
 avoir acquis le verrou de l’application. Un seul worker possède la connexion
 SQLite et le client HTTP ; les consommateurs lisent `Service::snapshot()`.
 Les modifications de `UserState` passent par une file avec accusé de sauvegarde.

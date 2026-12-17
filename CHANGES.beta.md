@@ -4,6 +4,10 @@
 
 ### Add
 
+- Overlay Editor : ajout expérimental du widget Twitch Drops, avec aperçu
+  fictif, réglage de position et de taille et masquage individuel persistant.
+  Présentation provisoire en attente du design et de validation en jeu Windows.
+
 ### Modify
 
 ### Fixes

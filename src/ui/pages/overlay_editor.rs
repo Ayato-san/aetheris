@@ -1,15 +1,20 @@
-use crate::ui::{components::ScrollContainer, theme};
-use gpui::{Context, Render, Window, div, prelude::*, rgb};
+use crate::ui::{
+    components::{Button, ScrollContainer, Switch, SwitchChanged, SwitchVariant},
+    theme,
+};
+use aetheris::overlay::{
+    Settings,
+    drops::{self, Config, Runtime, Widget},
+};
+use gpui::{Context, Entity, Render, Subscription, Window, div, prelude::*, rgb};
 
 #[cfg(all(windows, debug_assertions))]
 use crate::ui::components::{
-    Button, Selector, SelectorKind,
+    Selector, SelectorKind,
     state::{Invalid, OptionItem, Selection, Validation},
 };
 #[cfg(all(windows, debug_assertions))]
 use aetheris::overlay::DebugTarget;
-#[cfg(all(windows, debug_assertions))]
-use gpui::Entity;
 
 pub(crate) struct OverlayEditor {
     #[cfg(all(windows, debug_assertions))]
@@ -18,14 +23,20 @@ pub(crate) struct OverlayEditor {
     targets: Vec<DebugTarget>,
     #[cfg(all(windows, debug_assertions))]
     refresh_error: Option<String>,
+    settings: Settings,
+    toggle: Entity<Switch>,
+    runtime: Runtime,
+    error: Option<String>,
+    last_status: String,
+    preview: Widget,
+    _observer: Subscription,
 }
-
 impl OverlayEditor {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         #[cfg(all(windows, debug_assertions))]
         let selector = {
-            let editor = _cx.entity().downgrade();
-            _cx.new(|cx| {
+            let editor = cx.entity().downgrade();
+            cx.new(|cx| {
                 let mut selector = Selector::new(
                     SelectorKind::Select,
                     "Processus cible de l’overlay (debug)",
@@ -44,7 +55,54 @@ impl OverlayEditor {
                 selector
             })
         };
+        let loaded = Settings::path().and_then(|path| Settings::load(&path));
+        let error = loaded.as_ref().err().map(ToString::to_string);
+        let settings = loaded.unwrap_or_default();
+        let toggle = cx.new(|cx| {
+            Switch::new(
+                "Widget Twitch Drops",
+                settings.drops.enabled,
+                SwitchVariant::Card,
+                cx,
+            )
+        });
+        let observer = cx.subscribe(&toggle, |this, _, event: &SwitchChanged, cx| {
+            let mut config = this.settings.drops.clone();
+            config.enabled = event.0;
+            this.save(config, cx);
+        });
+        let runtime = Runtime::start(settings.drops.clone())
+            .expect("configuration Drops validée au chargement");
+        let mut preview = Widget::default();
+        preview.update(&drops::preview(), 0, true);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
+                if this
+                    .update(cx, |this, cx| {
+                        let status = this.runtime.status();
+                        if status != this.last_status {
+                            this.last_status = status;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
+            settings,
+            toggle,
+            runtime,
+            error,
+            last_status: String::new(),
+            preview,
+            _observer: observer,
             #[cfg(all(windows, debug_assertions))]
             selector,
             #[cfg(all(windows, debug_assertions))]
@@ -53,7 +111,28 @@ impl OverlayEditor {
             refresh_error: None,
         }
     }
-
+    fn save(&mut self, config: Config, cx: &mut Context<Self>) {
+        let settings = Settings {
+            drops: config.clone(),
+            ..self.settings.clone()
+        };
+        match Settings::path()
+            .and_then(|path| settings.save(&path))
+            .and_then(|()| self.runtime.configure(config))
+        {
+            Ok(()) => {
+                self.settings = settings;
+                self.error = None;
+            }
+            Err(error) => {
+                self.error = Some(format!("Paramètres non sauvegardés : {error}"));
+                self.toggle.update(cx, |toggle, cx| {
+                    toggle.set_value(self.settings.drops.enabled, cx)
+                });
+            }
+        }
+        cx.notify();
+    }
     #[cfg(all(windows, debug_assertions))]
     fn selection(targets: &[DebugTarget]) -> Selection {
         let mut options = vec![OptionItem::new("game", "Aion 2 (automatique)")];
@@ -120,19 +199,102 @@ impl OverlayEditor {
     }
 }
 impl Render for OverlayEditor {
-    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let content = div()
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let config = &self.settings.drops;
+        let mut content = div()
             .flex()
             .flex_col()
             .gap_4()
             .p_6()
-            .child(div().text_2xl().child("Overlay Editor"))
+            .child(div().text_3xl().child("Overlay Editor"))
+            .child(div().text_color(rgb(theme::TEXT_MUTED)).child(
+                "Ajoutez le widget Drops pour consulter les campagnes de visionnage en jeu.",
+            ))
+            .child(self.toggle.clone())
+            .child(div().text_sm().child(self.runtime.status()))
+            .child(div().text_sm().child(format!(
+                "Position : {:.0} % / {:.0} % · Taille : {:.0} %",
+                config.x * 100.0,
+                config.y * 100.0,
+                config.scale * 100.0
+            )));
+        let mut controls = div().flex().flex_wrap().gap_2();
+        for (id, label, dx, dy, ds) in [
+            ("drops-left", "←", -0.05, 0.0, 0.0),
+            ("drops-right", "→", 0.05, 0.0, 0.0),
+            ("drops-up", "↑", 0.0, -0.05, 0.0),
+            ("drops-down", "↓", 0.0, 0.05, 0.0),
+            ("drops-smaller", "Réduire", 0.0, 0.0, -0.1),
+            ("drops-larger", "Agrandir", 0.0, 0.0, 0.1),
+        ] {
+            controls = controls.child(Button::new(id, label).element().on_click(cx.listener(
+                move |this, _, _, cx| {
+                    let mut config = this.settings.drops.clone();
+                    config.x = (config.x + dx).clamp(0.0, 1.0);
+                    config.y = (config.y + dy).clamp(0.0, 1.0);
+                    config.scale = (config.scale + ds).clamp(0.5, 2.0);
+                    this.save(config, cx);
+                },
+            )));
+        }
+        content = content.child(controls).child(
+            div()
+                .text_sm()
+                .child("Aperçu fictif · présentation provisoire"),
+        );
+        let mut preview = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .rounded_lg()
+            .bg(rgb(theme::PANEL))
             .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(theme::TEXT_MUTED))
-                    .child("Aucun widget disponible."),
+                Button::new("drops-preview-toggle", "Drops · 1")
+                    .element()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.preview.toggle();
+                        cx.notify();
+                    })),
             );
+        if self.preview.popup_open() {
+            if let Some(campaign) = self.preview.selected() {
+                preview = preview.child(div().child(campaign.title.clone().unwrap_or_default()));
+                if let Some(rewards) = &campaign.rewards {
+                    for reward in rewards {
+                        preview = preview.child(div().child(format!(
+                            "Image d’exemple · {} · {} min de visionnage",
+                            reward.name.as_deref().unwrap_or("Récompense inconnue"),
+                            reward.required_minutes.unwrap_or(0)
+                        )));
+                    }
+                }
+            }
+            preview = preview.child(
+                Button::new("drops-preview-hide", "Masquer cette campagne (aperçu)")
+                    .element()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.preview.update(&Default::default(), 0, true);
+                        cx.notify();
+                    })),
+            );
+        }
+        if self.preview.campaigns().is_empty() {
+            preview = div()
+                .p_4()
+                .child("Toutes les campagnes fictives sont masquées.")
+                .child(
+                    Button::new("drops-preview-reset", "Réinitialiser l’aperçu")
+                        .element()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.preview.update(&drops::preview(), 0, true);
+                            cx.notify();
+                        })),
+                );
+        }
+        content = content.child(preview)
+            .child(div().text_sm().text_color(rgb(theme::TEXT_MUTED)).child("L’aperçu ne modifie aucune campagne réelle. Le widget en jeu apparaît uniquement pour les campagnes actives, fraîches et non masquées."))
+            .when_some(self.error.clone(), |d, error| d.child(div().text_color(rgb(theme::ACCENT)).child(error)));
         #[cfg(all(windows, debug_assertions))]
         let content = content.child(
             div()
@@ -149,7 +311,7 @@ impl Render for OverlayEditor {
                         .child(
                             Button::new("refresh-overlay-targets", "Actualiser")
                                 .element()
-                                .on_click(_cx.listener(|page, _, _, cx| page.refresh_targets(cx))),
+                                .on_click(cx.listener(|page, _, _, cx| page.refresh_targets(cx))),
                         ),
                 )
                 .child(
