@@ -8,6 +8,10 @@
 
 ### Fixes
 
+- Widgets d’overlay : placement au-dessus de la fenêtre cible vérifié sous
+  Windows, avec le même mécanisme pour les widgets laissant passer les clics
+  et les widgets interactifs.
+
 ## 0.1.0-beta.21 — 2026-11-14T16:06:53Z
 
 ### Add

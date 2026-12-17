@@ -81,6 +81,9 @@
 
 ### Fixes
 
+- Widgets d’overlay : correction et vérification de leur affichage au-dessus
+  de la fenêtre cible sous Windows.
+
 - Capture Windows : demande d’un tampon de réception de 8 Mio par interface
   pour mieux absorber les rafales ; affichage de la taille réellement accordée.
 

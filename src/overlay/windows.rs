@@ -8,10 +8,7 @@ use std::{
     },
     time::Duration,
 };
-use windows_sys::Win32::{
-    Foundation::*, Graphics::Gdi::*, System::LibraryLoader::GetModuleHandleW,
-    UI::WindowsAndMessaging::*,
-};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
 #[cfg(debug_assertions)]
 mod debug_target;
@@ -537,6 +534,11 @@ fn foreground_bounds(target: &Target) -> Result<Option<RECT>, String> {
     }
 }
 
+/// Shared foreground policy for custom presenters, including the debug target.
+pub fn current_target_bounds() -> Result<Option<RECT>, String> {
+    foreground_bounds(&Target::current())
+}
+
 fn run_with_config(
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<String>>,
@@ -582,38 +584,16 @@ fn run_with_config(
     });
     let content = &state.content;
     unsafe {
-        let instance = GetModuleHandleW(std::ptr::null());
-        let name = wide(match content {
-            Content::Custom(_) => "AetherisWidget",
-            Content::Compass(_) => "AetherisCompassOverlay",
-        });
-        let class = WNDCLASSW {
-            lpfnWndProc: Some(window_proc),
-            hInstance: instance,
-            lpszClassName: name.as_ptr(),
-            ..std::mem::zeroed()
-        };
-        // Class registration is shared across toggle cycles. ERROR_CLASS_ALREADY_EXISTS is harmless.
-        if RegisterClassW(&class) == 0 && GetLastError() != 1410 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-            name.as_ptr(),
-            wide("Aetheris · Overlay").as_ptr(),
-            WS_POPUP,
-            0,
-            0,
-            360,
-            44,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            instance,
-            std::ptr::null(),
-        );
-        if hwnd.is_null() {
-            return Err(std::io::Error::last_os_error());
-        }
+        let native_window = super::native::Window::create(
+            match content {
+                Content::Custom(_) => "AetherisWidget",
+                Content::Compass(_) => "AetherisCompassOverlay",
+            },
+            "Aetheris · Overlay",
+            Some(window_proc),
+            super::native::Input::Passthrough,
+        )?;
+        let hwnd = native_window.handle();
         SetWindowLongPtrW(
             hwnd,
             GWLP_USERDATA,
@@ -623,15 +603,7 @@ fn run_with_config(
         // editor. Otherwise the only observable status is always "waiting".
         let mut last_display = None;
         while !stop.load(Ordering::Acquire) {
-            let mut message: MSG = std::mem::zeroed();
-            // An active paint queue must not starve visibility/data updates.
-            for _ in 0..32 {
-                if PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) == 0 {
-                    break;
-                }
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
+            native_window.dispatch_messages();
             // Recheck affinity/composition while running; never put an explanation
             // for private guidance into the capturable presence window.
             let config = *state.config.lock().unwrap();
@@ -671,19 +643,16 @@ fn run_with_config(
             let target_name = target.label();
             match foreground_bounds(&target) {
                 Ok(Some(rect)) => {
-                    if SetWindowPos(
-                        hwnd,
-                        HWND_TOPMOST,
-                        rect.left
+                    if let Err(error) = native_window.show(super::widget::WidgetBounds {
+                        x: rect
+                            .left
                             .saturating_add(layout.x.min(rect.right - rect.left - layout.width)),
-                        rect.top.saturating_add(layout.y),
-                        layout.width,
-                        layout.height,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    ) == 0
-                    {
-                        ShowWindow(hwnd, SW_HIDE);
-                        *status.lock().unwrap() = "Position de l’overlay indisponible".into();
+                        y: rect.top.saturating_add(layout.y),
+                        width: layout.width,
+                        height: layout.height,
+                    }) {
+                        *status.lock().unwrap() =
+                            format!("Position de l’overlay indisponible : {error}");
                     } else {
                         // Publish the current snapshot to the layered surface
                         // immediately after showing/moving it, including the
@@ -754,7 +723,6 @@ fn run_with_config(
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        DestroyWindow(hwnd);
     }
     Ok(())
 }

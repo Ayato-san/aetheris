@@ -21,32 +21,6 @@ pub struct DebugTarget {
     process: Arc<OwnedHandle>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::overlay::windows::Target;
-
-    #[test]
-    fn selected_process_replaces_automatic_detection_until_reset() {
-        let pid = std::process::id();
-        let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-        assert!(!raw.is_null());
-        let target = DebugTarget {
-            pid,
-            title: "Test overlay".into(),
-            process: Arc::new(unsafe { OwnedHandle::from_raw_handle(raw) }),
-        };
-        DebugTarget::select(Some(target));
-        let selected = Target::current();
-        DebugTarget::select(None);
-
-        assert!(selected.accepts(pid).unwrap());
-        assert!(!selected.accepts(0).unwrap());
-        assert!(matches!(Target::current(), Target::Game));
-        assert!(!Target::current().accepts(pid).unwrap());
-    }
-}
-
 impl DebugTarget {
     pub fn selected() -> Option<Arc<Self>> {
         SELECTED.lock().unwrap().clone()
@@ -114,5 +88,31 @@ unsafe extern "system" fn collect_target(hwnd: HWND, context: LPARAM) -> BOOL {
             }
         }
         1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::overlay::windows::Target;
+
+    #[test]
+    fn selected_process_replaces_automatic_detection_until_reset() {
+        let pid = std::process::id();
+        let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        assert!(!raw.is_null());
+        let target = DebugTarget {
+            pid,
+            title: "Test overlay".into(),
+            process: Arc::new(unsafe { OwnedHandle::from_raw_handle(raw) }),
+        };
+        DebugTarget::select(Some(target));
+        let selected = Target::current();
+        DebugTarget::select(None);
+
+        assert!(selected.accepts(pid).unwrap());
+        assert!(!selected.accepts(0).unwrap());
+        assert!(matches!(Target::current(), Target::Game));
+        assert!(!Target::current().accepts(pid).unwrap());
     }
 }

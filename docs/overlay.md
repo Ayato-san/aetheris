@@ -1,5 +1,38 @@
 # Socle commun des widgets d’overlay
 
+## Fenêtres natives communes
+
+`overlay::native::Window` possède la fenêtre Win32 et la détruit sur son thread
+de création. Le présentateur texte et les présentateurs personnalisés utilisent
+la même création de fenêtre et le même placement ; ils conservent leurs propres
+données de dessin, leurs actions et leur politique de capture.
+Les présentateurs personnalisés obtiennent la cible via
+`overlay::current_target_bounds()`, qui applique la même sélection debug et les
+mêmes vérifications de premier plan que les fenêtres communes.
+
+`create` initialise une fenêtre cachée, layered, TOPMOST, sans activation et
+absente de la barre des tâches. `Input::Passthrough` laisse passer les clics ;
+`Input::Interactive` les conserve pour le présentateur. La procédure fournie doit
+supporter la création avant l’attachement des données utilisateur, qui restent
+valides jusqu’à la destruction du propriétaire natif.
+
+`show(WidgetBounds)` applique la position sans activation ni changement de l’ordre
+des propriétaires, puis vérifie effectivement le style TOPMOST. Une erreur ou
+des dimensions invalides masquent la fenêtre ; un retour réussi de
+`SetWindowPos` seul ne suffit pas à annoncer sa disponibilité.
+`dispatch_messages` borne le traitement des messages pour que le rendu ne bloque
+pas le rafraîchissement, les contrôles de visibilité ou l’arrêt du présentateur.
+
+Les tests Windows vérifient les deux modes d’entrée, la destruction, le rejet
+des dimensions invalides et la reprise après une file de messages qui se
+réalimente. Un test volontairement ignoré utilise le bureau interactif pour
+vérifier le style TOPMOST, le hit-test, le maintien du focus et un pixel du
+bureau composé :
+
+```sh
+cargo test --locked --lib --no-default-features native_window_is_topmost_hit_testable_and_painted_on_desktop -- --ignored --nocapture
+```
+
 ## Interface commune des widgets
 
 `overlay::widget` fournit la configuration et le cycle de présentation communs.
