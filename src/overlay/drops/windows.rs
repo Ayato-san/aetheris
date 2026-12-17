@@ -1,7 +1,13 @@
 //! Provisional native presenter. Window ownership, input and domain state stay
 //! independent of the final widget design.
 use super::{Config, Widget};
-use crate::twitch_drops::{self, service};
+use crate::{
+    overlay::{
+        native::{Input, Window as NativeWindow},
+        widget::WidgetBounds,
+    },
+    twitch_drops::{self, service},
+};
 use std::{
     sync::{
         Arc, Mutex,
@@ -13,7 +19,6 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
-    System::LibraryLoader::GetModuleHandleW,
     UI::{Input::KeyboardAndMouse::*, Shell::ShellExecuteW, WindowsAndMessaging::*},
 };
 
@@ -431,47 +436,21 @@ fn run(
         preview_hidden: false,
     });
     unsafe {
-        let instance = GetModuleHandleW(std::ptr::null());
-        let name = wide("AetherisDropsOverlay");
-        let class = WNDCLASSW {
-            lpfnWndProc: Some(procedure),
-            hInstance: instance,
-            lpszClassName: name.as_ptr(),
-            ..std::mem::zeroed()
-        };
-        if RegisterClassW(&class) == 0 && GetLastError() != 1410 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-            name.as_ptr(),
-            wide("Aetheris · Drops").as_ptr(),
-            WS_POPUP,
-            0,
-            0,
-            160,
-            40,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            instance,
-            std::ptr::null(),
-        );
-        if hwnd.is_null() {
-            return Err(std::io::Error::last_os_error());
-        }
+        let native_window = NativeWindow::create(
+            "AetherisDropsOverlay",
+            "Aetheris · Drops",
+            Some(procedure),
+            Input::Interactive,
+        )?;
+        let hwnd = native_window.handle();
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state as *mut State) as isize);
         if SetLayeredWindowAttributes(hwnd, 0, 245, LWA_ALPHA) == 0 {
             let error = std::io::Error::last_os_error();
-            DestroyWindow(hwnd);
             return Err(error);
         }
         let mut left_down = false;
         while !stop.load(Ordering::Acquire) {
-            let mut message: MSG = std::mem::zeroed();
-            while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
+            native_window.dispatch_messages();
             let config = config.lock().unwrap().clone();
             state.scale = config.scale;
             state.update(config.enabled, debug_preview.load(Ordering::Acquire));
@@ -490,7 +469,7 @@ fn run(
                 }
             }
             left_down = pressed;
-            let (bounds, target_error) = match super::super::windows::current_target_bounds() {
+            let (bounds, target_error) = match crate::overlay::current_target_bounds() {
                 Ok(bounds) => (bounds, None),
                 Err(error) => (None, Some(error)),
             };
@@ -513,24 +492,20 @@ fn run(
                     rect.left + ((rect.right - rect.left - width) as f32 * config.x).round() as i32;
                 let y =
                     rect.top + ((rect.bottom - rect.top - height) as f32 * config.y).round() as i32;
-                if SetWindowPos(
-                    hwnd,
-                    HWND_TOPMOST,
+                if let Err(error) = native_window.show(WidgetBounds {
                     x,
                     y,
                     width,
                     height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                ) == 0
-                {
-                    ShowWindow(hwnd, SW_HIDE);
-                    *status.lock().unwrap() = "Position de l’overlay indisponible".into();
+                }) {
+                    *status.lock().unwrap() =
+                        format!("Position de l’overlay indisponible : {error}");
                 } else {
                     *status.lock().unwrap() =
                         "Widget Drops disponible sur la cible au premier plan".into();
                 }
             } else {
-                ShowWindow(hwnd, SW_HIDE);
+                native_window.hide();
                 state.widget.close();
                 *status.lock().unwrap() = target_error.unwrap_or_else(|| {
                     "En attente de la cible au premier plan ou d’une campagne admissible".into()
@@ -539,7 +514,6 @@ fn run(
             InvalidateRect(hwnd, std::ptr::null(), 0);
             std::thread::sleep(Duration::from_millis(100));
         }
-        DestroyWindow(hwnd);
     }
     Ok(())
 }
@@ -547,6 +521,134 @@ fn run(
 #[cfg(all(test, debug_assertions))]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+
+    /// Opt-in integration check: creates a real foreground host and verifies
+    /// pixels painted by the actual overlay thread, without Twitch or the game.
+    #[test]
+    #[ignore = "temporarily uses the interactive Windows desktop"]
+    fn debug_overlay_is_visible_and_painted_on_a_selected_process() {
+        use crate::overlay::DebugTarget;
+        use std::time::Instant;
+        struct Host {
+            hwnd: HWND,
+            previous: HWND,
+        }
+        impl Drop for Host {
+            fn drop(&mut self) {
+                DebugTarget::select(None);
+                unsafe {
+                    DestroyWindow(self.hwnd);
+                    SetForegroundWindow(self.previous);
+                }
+            }
+        }
+        unsafe extern "system" fn find_overlay(
+            hwnd: HWND,
+            result: LPARAM,
+        ) -> windows_sys::core::BOOL {
+            unsafe {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                if pid != std::process::id() {
+                    return 1;
+                }
+                let mut name = [0u16; 128];
+                let length = GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32);
+                if String::from_utf16_lossy(&name[..length as usize]) == "AetherisDropsOverlay" {
+                    *(result as *mut HWND) = hwnd;
+                    return 0;
+                }
+                1
+            }
+        }
+        unsafe {
+            let previous = GetForegroundWindow();
+            let hwnd = CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                wide("Aetheris · test cible Drops").as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                100,
+                100,
+                640,
+                480,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null(),
+            );
+            assert!(!hwnd.is_null(), "{}", std::io::Error::last_os_error());
+            let _host = Host { hwnd, previous };
+            SetForegroundWindow(hwnd);
+            assert_eq!(
+                GetForegroundWindow(),
+                hwnd,
+                "La fenêtre de test doit obtenir le premier plan"
+            );
+            let target = DebugTarget::list()
+                .unwrap()
+                .into_iter()
+                .find(|t| t.pid == std::process::id())
+                .unwrap();
+            DebugTarget::select(Some(target));
+            let window = Window::start(Arc::new(Mutex::new(Config {
+                enabled: true,
+                ..Default::default()
+            })));
+            window.set_debug_preview(true);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut last_pixel = CLR_INVALID;
+            loop {
+                let mut message: MSG = std::mem::zeroed();
+                while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+                let mut overlay: HWND = std::ptr::null_mut();
+                EnumWindows(Some(find_overlay), (&mut overlay as *mut HWND) as LPARAM);
+                if !overlay.is_null() && IsWindowVisible(overlay) != 0 {
+                    assert_ne!(
+                        GetWindowLongPtrW(overlay, GWL_EXSTYLE) & WS_EX_TOPMOST as isize,
+                        0,
+                        "Un widget déclaré visible doit appartenir à la bande TOPMOST"
+                    );
+                    UpdateWindow(overlay);
+                    let mut bounds: RECT = std::mem::zeroed();
+                    GetWindowRect(overlay, &mut bounds);
+                    let point = POINT {
+                        x: (bounds.left + bounds.right) / 2,
+                        y: bounds.top + 2,
+                    };
+                    let hit = WindowFromPoint(point);
+                    assert_eq!(
+                        hit, overlay,
+                        "La fenêtre cible ne doit pas recouvrir le widget"
+                    );
+                    // Read the composed desktop, not the backing DC: painting a
+                    // hidden surface must not make this integration check pass.
+                    let dc = GetDC(std::ptr::null_mut());
+                    last_pixel = GetPixel(dc, point.x, point.y);
+                    ReleaseDC(std::ptr::null_mut(), dc);
+                    if last_pixel != CLR_INVALID
+                        && [0, 8, 16].iter().all(|shift| {
+                            ((last_pixel >> shift) & 255).abs_diff((0x00241d18 >> shift) & 255)
+                                <= 12
+                        })
+                    {
+                        println!("Overlay visible, pixel de fond peint : {last_pixel:#x}");
+                        break;
+                    }
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "Overlay non peint : pixel={last_pixel:#x}, état={}",
+                    window.status()
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
 
     #[test]
     fn native_debug_preview_hides_locally_without_initializing_the_catalog() {

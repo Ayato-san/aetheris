@@ -6,6 +6,8 @@
 
 - Overlay Editor : widget Twitch Drops expérimental avec aperçu fictif et
   masquage individuel persistant. Le design et les essais en jeu sont en cours.
+  L’aperçu dans l’éditeur est distingué des commandes de test sur une fenêtre cible.
+  La fenêtre interactive utilise désormais le socle natif commun.
   Les paramètres des autres widgets sont conservés lors de sa configuration.
 
 - Historique expérimental des combats dans **Enregistrement → Historique** :

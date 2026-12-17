@@ -237,11 +237,54 @@ impl Render for OverlayEditor {
                 },
             )));
         }
-        content = content.child(controls).child(
+        content = content.child(controls);
+        #[cfg(all(windows, debug_assertions))]
+        {
+            content = content.child(div().text_lg().child("Test sur la fenêtre cible (debug)"));
+            content = content.child(
             div()
-                .text_sm()
-                .child("Aperçu fictif · présentation provisoire"),
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_end()
+                        .gap_2()
+                        .child(self.selector.clone())
+                        .child(
+                            Button::new("refresh-overlay-targets", "Actualiser")
+                                .element()
+                                .on_click(cx.listener(|page, _, _, cx| page.refresh_targets(cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(theme::TEXT_MUTED))
+                        .child("Les widgets s’affichent lorsque la fenêtre du processus choisi est au premier plan."),
+                )
+                .children(self.refresh_error.clone()),
         );
+            content = content.child(
+                Button::new(
+                    "drops-debug-preview",
+                    if self.debug_preview {
+                        "Désactiver la campagne fictive (debug)"
+                    } else {
+                        "Afficher une campagne fictive dans le widget (debug)"
+                    },
+                )
+                .element()
+                .on_click(cx.listener(|page, _, _, cx| {
+                    page.debug_preview = !page.debug_preview;
+                    page.runtime.set_debug_preview(page.debug_preview);
+                    cx.notify();
+                })),
+            );
+        }
+        content = content.child(div().text_lg().child("Aperçu dans l’éditeur"));
         let mut preview = div()
             .flex()
             .flex_col()
@@ -293,52 +336,8 @@ impl Render for OverlayEditor {
                 );
         }
         content = content.child(preview)
-            .child(div().text_sm().text_color(rgb(theme::TEXT_MUTED)).child("L’aperçu ne modifie aucune campagne réelle. Le widget en jeu apparaît uniquement pour les campagnes actives, fraîches et non masquées."))
+            .child(div().text_sm().text_color(rgb(theme::TEXT_MUTED)).child("Cet aperçu reste dans l’éditeur. Pour afficher le widget sur une autre fenêtre, utilisez les commandes de test debug. Les campagnes réelles doivent être actives, fraîches et non masquées."))
             .when_some(self.error.clone(), |d, error| d.child(div().text_color(rgb(theme::ACCENT)).child(error)));
-        #[cfg(all(windows, debug_assertions))]
-        let content = content.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_end()
-                        .gap_2()
-                        .child(self.selector.clone())
-                        .child(
-                            Button::new("refresh-overlay-targets", "Actualiser")
-                                .element()
-                                .on_click(cx.listener(|page, _, _, cx| page.refresh_targets(cx))),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(theme::TEXT_MUTED))
-                        .child("Les widgets s’affichent lorsque la fenêtre du processus choisi est au premier plan."),
-                )
-                .children(self.refresh_error.clone()),
-        );
-        #[cfg(all(windows, debug_assertions))]
-        let content = content.child(
-            Button::new(
-                "drops-debug-preview",
-                if self.debug_preview {
-                    "Désactiver la campagne fictive (debug)"
-                } else {
-                    "Afficher une campagne fictive dans le widget (debug)"
-                },
-            )
-            .element()
-            .on_click(cx.listener(|page, _, _, cx| {
-                page.debug_preview = !page.debug_preview;
-                page.runtime.set_debug_preview(page.debug_preview);
-                cx.notify();
-            })),
-        );
         ScrollContainer::new("overlay-editor", content).size_full()
     }
 }

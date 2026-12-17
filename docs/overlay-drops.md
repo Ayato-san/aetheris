@@ -68,6 +68,12 @@ les plus récentes des autres widgets avant de remplacer uniquement le bloc Drop
 4. Tester ouverture, fermeture et masquage. Un masquage fictif reste uniquement
    en mémoire ; désactiver puis réactiver la campagne fictive le réinitialise.
 
+Les commandes sont regroupées sous « Test sur la fenêtre cible (debug) », avant
+la section « Aperçu dans l’éditeur ». Le bouton Drops de ce dernier ouvre
+uniquement l’aperçu interne ; il n’active pas les données fictives de la fenêtre
+cible. Le bouton de test affiche « Désactiver la campagne fictive (debug) »
+une fois les données fictives activées sur cette fenêtre.
+
 La cible sélectionnée et l’activation des données fictives ne sont pas
 persistées. La simulation ne modifie ni les données source, ni la fraîcheur,
 ni les rappels ou le masquage des campagnes réelles. Elle ne s’affiche pas si
@@ -89,3 +95,31 @@ le widget est retiré. Ces commandes sont absentes des builds release.
 L’issue #73 reste donc en cours. Les tests de domaine couvrent sélection stable,
 simultanéité, masquage, retrait/réajout, expiration hors ligne, réapparition,
 données manquantes, persistance et indépendance des rappels.
+
+## Vérification native contrôlée
+
+Le test Windows `debug_overlay_is_visible_and_painted_on_a_selected_process`
+ouvre brièvement une fenêtre hôte, la choisit comme cible debug, active les
+données fictives, puis vérifie la visibilité et un pixel de fond peint par le
+véritable thread du widget. Il rétablit ensuite la fenêtre précédemment active.
+La vérification impose aussi la bande TOPMOST, le résultat de `WindowFromPoint`
+et un pixel du bureau composé, plutôt que le seul contenu du DC de la fenêtre.
+Il est ignoré par défaut car il utilise le bureau interactif :
+
+```sh
+cargo test --locked --lib --no-default-features debug_overlay_is_visible_and_painted_on_a_selected_process -- --ignored --nocapture
+```
+
+Cette vérification a réussi le 17 décembre 2026 sans AION 2. Elle confirme le
+rendu sur une fenêtre de test ; elle ne reproduit pas à elle seule une sélection
+de navigateur, son plein écran, les clics ni la configuration de l’utilisateur.
+
+Le contrôle sur l’instance réelle a ensuite montré un retour réussi de
+`SetWindowPos` sans le style TOPMOST, le navigateur recevant les points censés
+appartenir au widget. La promotion avec `SWP_NOSENDCHANGING` et
+`SWP_NOOWNERZORDER` a rétabli le style et permis une capture visible du widget
+sur Zen Browser. Le correctif appartient au
+[socle natif commun](overlay.md#fenêtres-natives-communes), sur
+`widget-foundation`. Le présentateur Drops utilise `overlay::native::Window`
+en mode interactif pour la création, le placement, le traitement borné des
+messages et la destruction ; il conserve ses données et ses actions propres.

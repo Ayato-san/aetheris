@@ -20,6 +20,12 @@
   Windows, avec le même mécanisme pour les widgets laissant passer les clics
   et les widgets interactifs.
 
+- Widget Drops : utilisation du socle natif commun pour afficher la fenêtre
+  interactive au-dessus de la cible, avec vérification de sa disponibilité.
+
+- Overlay Editor : commandes de test sur la fenêtre cible regroupées avant
+  l’aperçu interne, désormais nommé explicitement pour éviter de les confondre.
+
 ## 0.1.0-beta.21 — 2026-11-14T16:06:53Z
 
 ### Add
